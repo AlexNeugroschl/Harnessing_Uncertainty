@@ -1,0 +1,13 @@
+# Primary V5: both tools solve the same recipes; their required identity changes.
+inherit: novelgym_shift.yaml
+out_dir: runs/nonstationary/cost_pilot
+env:
+  novelty: tool_swap
+  action_cost: 0.01
+advantage:
+  curiosity:
+    key: progress
+nonstationary:
+  shift_metric: env_return
+  minimum_shift_drop: 0.015
+  recovery_tolerance: 0.005

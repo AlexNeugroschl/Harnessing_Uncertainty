@@ -46,6 +46,12 @@ def evidence(tmp_path):
 def test_learning_profile_rechecks_recorded_development_outcomes(evidence):
     path, adapter, expected = evidence
     assert load_learning_profile(path, adapter)["settings"] == expected["settings"]
+    with pytest.raises(ValueError, match="suite version"):
+        load_learning_profile(path, adapter, suite_version=5)
+    with pytest.raises(ValueError, match="action cost"):
+        load_learning_profile(path, adapter, action_cost=.01)
+    with pytest.raises(ValueError, match="adaptation metric"):
+        load_learning_profile(path, adapter, shift_metric="env_return")
 
 
 @pytest.mark.parametrize("mutation", ["incomplete", "one_seed", "different_checkpoint", "different_settings", "changed_artifact"])

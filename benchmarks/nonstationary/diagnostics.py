@@ -20,7 +20,7 @@ def catalog_distribution(log_probabilities):
             "conditional_entropy": float(-(conditional * (values - normalizer)).sum())}
 
 
-def decision_prompts(bench, tasks, *, regime="baseline"):
+def decision_prompts(bench, tasks, *, regime="baseline", decision="recovery"):
     # Make new native environments without modifying the caller's intervention.
     original = bench.intervention
     prompts = []
@@ -31,7 +31,11 @@ def decision_prompts(bench, tasks, *, regime="baseline"):
             try:
                 obs, info = env.reset()
                 history = []
-                for action in ("approach_log", "craft_planks" if regime == "baseline" else "break_block"):
+                if decision not in ("recovery", "resource"):
+                    raise ValueError("unknown diagnostic decision")
+                actions = (("select_axe",) if decision == "resource" else
+                           ("approach_log", "craft_planks" if regime == "baseline" else "break_block"))
+                for action in actions:
                     previous = obs
                     obs, _, done, info = env.step(action)
                     history.append((previous, action))
@@ -45,11 +49,11 @@ def decision_prompts(bench, tasks, *, regime="baseline"):
     return prompts
 
 
-def action_diagnostics(policy, bench, tasks, *, regime="baseline"):
+def action_diagnostics(policy, bench, tasks, *, regime="baseline", decision="recovery"):
     if not tasks:
         raise ValueError("a nonempty decision-probe task panel is required")
     pairs, metadata = [], []
-    for task, prompt, actions in decision_prompts(bench, tasks, regime=regime):
+    for task, prompt, actions in decision_prompts(bench, tasks, regime=regime, decision=decision):
         prompt_ids = policy.encode_prompt(prompt)
         metadata.append((task, list(actions), len(pairs)))
         for action in actions:
@@ -68,5 +72,7 @@ def action_diagnostics(policy, bench, tasks, *, regime="baseline"):
     return {"definition": "P(exact action response including EOS | one listed response emitted); not the unrestricted action distribution",
             "regime": regime, "tasks": records,
             "mean_tool_probability": float(np.mean([r["conditional_action_probabilities"]["select_axe"] for r in records])),
+            "mean_pickaxe_probability": float(np.mean([r["conditional_action_probabilities"].get("select_pickaxe", 0.) for r in records])),
+            "mean_birch_probability": float(np.mean([r["conditional_action_probabilities"].get("approach_birch_log", 0.) for r in records])),
             "mean_catalog_mass": float(np.mean([r["catalog_mass"] for r in records])),
             "mean_conditional_entropy": float(np.mean([r["conditional_entropy"] for r in records]))}

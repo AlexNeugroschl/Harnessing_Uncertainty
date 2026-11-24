@@ -14,6 +14,7 @@ from empg.policy import LLMPolicy, PolicyConfig
 def bare_policy():
     policy = LLMPolicy.__new__(LLMPolicy)
     policy.cfg, policy.device = PolicyConfig(), "cpu"
+    policy._model_source = policy.cfg.model_name
     policy._sampling_seed, policy._sampling_calls = None, 0
     policy._closed, policy._in_generation, policy._engine_asleep = False, False, False
     policy._llm, policy._adapter_tmp, policy._adapter_dir = None, None, None

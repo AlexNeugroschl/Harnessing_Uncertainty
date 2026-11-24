@@ -18,6 +18,12 @@ def behavior_metrics(trajectories):
                 repeated += previous_failed == step.action
             previous_failed = step.action if failed else None
     return {"action_counts": dict(actions), "failed_action_counts": dict(failures),
+        "failed_actions": sum(failures.values()),
+        "episodes_with_failure": sum(any(s.diagnostics.get("failed") for s in tr.steps) for tr in trajectories),
+        "first_harvest_step_sum": sum(next((i for i, s in enumerate(tr.steps, 1)
+                                    if s.diagnostics.get("successful_harvest")), len(tr.steps)) for tr in trajectories),
+        "first_harvest_observed_episodes": sum(any(s.diagnostics.get("successful_harvest") for s in tr.steps)
+                                               for tr in trajectories),
         "repeated_failed_actions": repeated,
         "tool_selection_episodes": sum(any(s.diagnostics.get("tool_selected") for s in tr.steps) for tr in trajectories),
         "harvesting_episodes": sum(any(s.diagnostics.get("successful_harvest") for s in tr.steps) for tr in trajectories),

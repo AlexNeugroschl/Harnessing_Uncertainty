@@ -12,6 +12,7 @@ EMPG_WSL_DISTRO / EMPG_WSL_PYTHON to use another distro / Linux Python path.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import dataclasses
 from datetime import datetime, timezone
 import json
@@ -26,7 +27,8 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_TIER = "paper_optimized"
 FAST_TIERS = ("paper_lora_fast", "paper_overnight", "paper_optimized", "paper_replication", "paper_lr_pilot",
               "curiosity_screen", "nonstationary", "nonstationary_screen", "nonstationary_overnight",
-              "novelgym", "novelgym_screen", "novelgym_12h", "novelgym_recovery", "novelgym_recovery_12h")
+              "novelgym", "novelgym_screen", "novelgym_12h", "novelgym_recovery", "novelgym_recovery_12h",
+              "novelgym_shift", "novelgym_shift_12h", "novelgym_cost", "novelgym_cost_12h")
 
 # Comment/uncomment one line per method to choose the default experiment.
 # --arms overrides this list. The untrained base model is evaluated separately
@@ -45,6 +47,27 @@ ENABLED_METHODS = [
     # "empg_f_only",           # Ablation: future-clarity bonus only.
     # "empg_seek_uncertainty", # Sign-flipped clarity; exploratory diagnostic.
 ]
+
+
+@contextmanager
+def system_awake(kernel32=None):
+    """Prevent Windows idle sleep for a running study without changing power plans."""
+    if kernel32 is None:
+        if os.name != "nt":
+            yield
+            return
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetThreadExecutionState.argtypes = [ctypes.c_uint]
+        kernel32.SetThreadExecutionState.restype = ctypes.c_uint
+    previous = kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    if not previous:
+        print("Windows could not prevent idle sleep; keep the computer awake for this run.", file=sys.stderr)
+    try:
+        yield
+    finally:
+        if previous:
+            kernel32.SetThreadExecutionState(previous)
 
 
 def launch_in_wsl(argv, entrypoint="run_benchmarks.py"):
@@ -70,7 +93,8 @@ def launch_in_wsl(argv, entrypoint="run_benchmarks.py"):
                    "run_benchmarks", entrypoint, *argv])
     cmd = ["wsl.exe", "--distribution", os.environ.get("EMPG_WSL_DISTRO", "Ubuntu-24.04"),
            "--cd", linux_root, "--exec", *invocation]
-    return subprocess.call(cmd)
+    with system_awake():
+        return subprocess.call(cmd)
 
 
 def duration(seconds):

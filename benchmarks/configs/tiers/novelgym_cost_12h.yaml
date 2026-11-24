@@ -1,0 +1,16 @@
+inherit: novelgym_cost.yaml
+out_dir: runs/nonstationary/shift_12h
+env:
+  recipe_depth: 8
+train:
+  iterations: 32
+  max_steps: 74
+nonstationary:
+  switch_iteration: 3
+  probe_every: 8
+  probe_tasks: 12
+eval:
+  split: valid_unseen
+  max_tasks: 32
+  max_steps: 74
+  temperature: 0.4

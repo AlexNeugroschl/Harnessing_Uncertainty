@@ -139,19 +139,20 @@ def test_duplicate_scores_preserve_values_order_and_independent_outputs():
 
 
 @pytest.mark.parametrize("method", ["grpo", "empg"])
-def test_weighted_duplicate_rows_preserve_multi_epoch_updates_and_minibatch_boundaries(method):
+@pytest.mark.parametrize("signed", [False, True])
+def test_weighted_duplicate_rows_preserve_multi_epoch_updates_and_minibatch_boundaries(method, signed):
     policy = tiny_policy()
     cfg = Config(policy=policy.cfg)
     cfg.advantage.method = method
     cfg.advantage.curiosity.weight = .05
     cfg.train.kl_coef, cfg.train.entropy_coef = 0., .001
-    cfg.train.reward_mode, cfg.train.mini_batch_size = "step", 6
+    cfg.train.reward_mode, cfg.train.reward_source, cfg.train.mini_batch_size = "step", "environment", 6
     cfg.train.ppo_epochs, cfg.train.shuffle, cfg.train.dual_clip = 2, False, 3.
     trajectories = []
-    for won in (True, False, True, False):
+    for won, outcome in zip((True, False, True, False), (.9, -.3, .5, -.7)):
         tr = Trajectory("t", 0, [Step([1, 2], [3, 4], "", "look", True),
                                 Step([1, 2], [5, 6], "", "look", True)],
-                        won=won, reward=10. * won, init_keys={"obs": "start"})
+                        won=won, reward=10. * won, env_return=outcome, init_keys={"obs": "start"})
         tr.steps[0].state_keys = {"obs": "new"}
         tr.steps[1].state_keys = {"obs": "new"}
         trajectories.append(tr)
@@ -160,14 +161,46 @@ def test_weighted_duplicate_rows_preserve_multi_epoch_updates_and_minibatch_boun
     expected = {k: v.detach().clone() for k, v in policy.model.state_dict().items()}
     policy.model.load_state_dict(initial)
     policy.cfg.deduplicate_responses = True
+    policy.cfg.deduplicate_advantage_sign = signed
     actual = update(policy, torch.optim.AdamW(policy.parameters(), lr=1e-4), trajectories, cfg, np.random.default_rng(0))
     assert actual["optimizer_steps"] == reference["optimizer_steps"] == 4
     assert actual["unique_scored_steps"] == 2 and reference["unique_scored_steps"] == 8
-    assert actual["gradient_rows"] < reference["gradient_rows"]
+    assert actual["gradient_rows"] <= reference["gradient_rows"]
+    if signed:
+        assert actual["gradient_rows"] < reference["gradient_rows"]
     for key, value in policy.model.state_dict().items():
         torch.testing.assert_close(value, expected[key], atol=2e-6, rtol=1e-4)
     for key in ("pg_loss", "kl", "entropy_mean", "adv_std", "clipfrac"):
         assert actual[key] == pytest.approx(reference[key], abs=1e-5)
+
+
+@pytest.mark.parametrize("ratio", [.5, 1., 1.5, 5.])
+@pytest.mark.parametrize("dual_clip", [0., 3.])
+def test_signed_aggregation_preserves_loss_gradients_and_statistics(ratio, dual_clip):
+    from empg.loss import policy_loss
+    from empg.trainer import collapse_signed_update_rows
+    parameter = torch.tensor([[0., -.5], [-1., -.2]], dtype=torch.float64, requires_grad=True)
+    mapping = torch.tensor([0, 0, 0, 0, 0, 0, 1, 1])
+    advantages = np.array([.2, 1.7, -.4, -2.9, 0., 0., .3, 2.3])
+    keys = ["a"] * 6 + ["b"] * 2
+    mask = torch.tensor([[1., 1.], [1., 0.]], dtype=torch.float64)
+    old, ref = parameter.detach() - np.log(ratio), parameter.detach() + .1
+
+    def loss(rows, values, weights):
+        ix = mapping[rows]
+        return policy_loss(parameter[ix], old[ix], ref[ix],
+            torch.tensor(values, dtype=torch.float64)[:, None].expand(-1, 2), mask[ix] * weights[:, None],
+            dual_clip=dual_clip, entropy=parameter[ix].exp(), entropy_coef=.01, tensor_stats=True)
+
+    full, expected_stats = loss(np.arange(8), advantages, torch.ones(8))
+    expected_gradient = torch.autograd.grad(full, parameter, retain_graph=True)[0]
+    rows, counts, means = collapse_signed_update_rows(np.arange(8), keys, advantages)
+    assert list(rows) == [0, 2, 4, 6]
+    weighted, stats = loss(rows, [means[i] for i in rows], torch.tensor([counts[i] for i in rows]))
+    torch.testing.assert_close(weighted, full, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(torch.autograd.grad(weighted, parameter)[0], expected_gradient, atol=1e-12, rtol=1e-12)
+    for key in stats:
+        torch.testing.assert_close(stats[key], expected_stats[key], atol=1e-12, rtol=1e-12)
 
 
 @pytest.mark.parametrize("ratio", [.5, 1., 1.5, 5.])

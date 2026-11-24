@@ -1,0 +1,15 @@
+# V5: incompatible selected-tool requirements, fresh confirmation layouts.
+inherit: novelgym_recovery.yaml
+out_dir: runs/nonstationary/shift_pilot
+env:
+  suite_version: 5
+  novelty: tool_resource_swap
+policy:
+  prefer_cached_model: true
+advantage:
+  curiosity:
+    key: progress_focus
+    failure_signal: episode
+nonstationary:
+  probe_offsets: [0, 1, 2, 3, 4, 8]
+  minimum_shift_drop: 0.25

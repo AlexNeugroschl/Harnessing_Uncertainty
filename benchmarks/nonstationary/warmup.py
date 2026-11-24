@@ -11,9 +11,12 @@ import time
 
 from run_benchmarks import launch_in_wsl
 from .artifacts import write_json
+from empg.envs.novelgym_env import TOOL_SWAPS
 
 
-def expert_actions(depth):
+def expert_actions(depth, novelty="tool"):
+    if novelty in TOOL_SWAPS:
+        yield "select_axe"
     for i in range(1, depth + 1):
         yield from ("approach_log", "break_block", "craft_planks",
                     "craft_pogo_stick" if i == depth else f"craft_component_{i:02d}")
@@ -25,21 +28,82 @@ def baseline_examples(bench, task, recovery_probability, rng):
         yield prompt, action
 
 
-def weighted_baseline_examples(bench, task, recovery_probability, rng, tool_probability=0.):
-    """Optional tool use under baseline rules, with exact alternative-target weights.
+def weighted_baseline_examples(bench, task, recovery_probability, rng, tool_probability=0., resource_probability=0.,
+                               inventory_augmentation=0.):
+    """Baseline-only affordances/recovery with weighted alternative targets.
 
-    Selecting the axe and harvesting directly are BOTH valid baseline choices.
-    A sampled baseline route advances the world; no changed-rule trace is used.
+    Legacy tasks allow either direct harvesting or optional axe selection.
+    Swap tasks instead demonstrate a pickaxe-selection detour followed by the
+    compulsory axe. Optional birch detours return to ordinary-log crafting.
+    Every advancing route solves the initial rules; no changed-rule trace is used.
     """
     if not 0 <= tool_probability < 1:
         raise ValueError("tool probability must be in [0, 1)")
+    if not 0 <= resource_probability < 1:
+        raise ValueError("resource probability must be in [0, 1)")
+    if not 0 <= inventory_augmentation <= 1:
+        raise ValueError("inventory augmentation must be in [0, 1]")
     env = bench.make_env(task)
     history = []
     try:
         obs, info = env.reset()
-        for action in expert_actions(bench.depth):
-            optional_tool = action == "break_block" and env.entity.selectedItem != "axe" and tool_probability > 0
-            targets = [(action, 1 - tool_probability), ("select_axe", tool_probability)] if optional_tool else [(action, 1.)]
+        if inventory_augmentation and rng.random() < inventory_augmentation:
+            # Reach recoverable surplus/depleted-resource states through native
+            # actions. These perturbations are not supervised action targets.
+            prefix = (["select_axe"] if bench.novelty in TOOL_SWAPS else [])
+            prefix += [a for _ in range(bench.depth + 4) for a in ("approach_log", "break_block")]
+            for perturbation in prefix:
+                previous = obs
+                obs, _, done, info = env.step(perturbation)
+                history.append((previous, perturbation))
+                if done:
+                    raise RuntimeError("baseline inventory augmentation failed")
+                if info["intervention_metrics"]["action_failures"]:
+                    # A final tree can be enclosed by other native objects.
+                    # Stop collecting once the stockpile already covers the goal.
+                    if env.entity.inventory.get("log", 0) < bench.depth:
+                        raise RuntimeError("baseline stockpile does not cover the goal")
+                    break
+        for action in expert_actions(bench.depth, bench.novelty):
+            if inventory_augmentation:
+                if action == "select_axe" and env.entity.selectedItem == "axe":
+                    continue
+                if action in ("approach_log", "break_block") and env.entity.inventory.get("log", 0):
+                    continue
+            if bench.novelty in TOOL_SWAPS and action == "break_block" and rng.random() < recovery_probability:
+                # Baseline-only wrong-tool recovery at varied component stages.
+                # The perturbing selections are not supervised targets. Only
+                # re-equipping the initial-rule axe is taught after the failure.
+                for perturbation in ("select_pickaxe", "break_block"):
+                    previous = obs
+                    before = info["state_keys"]
+                    obs, _, done, info = env.step(perturbation)
+                    history.append((previous, perturbation))
+                    if done or (perturbation == "break_block" and
+                            (not info["intervention_metrics"]["action_failures"] or info["state_keys"] != before)):
+                        raise RuntimeError("wrong-tool recovery perturbation changed the native crafting state")
+                yield bench.prompt(info["task"], obs, info["admissible"], history), "select_axe", 1.
+                previous = obs
+                obs, _, done, info = env.step("select_axe")
+                history.append((previous, "select_axe"))
+                if done or info["intervention_metrics"]["action_failures"]:
+                    raise RuntimeError("baseline tool recovery failed")
+            # V5 demonstrates the pickaxe selection command only as a baseline
+            # detour followed by the required axe. It never harvests with it.
+            swap_detour = bench.novelty in TOOL_SWAPS and action == "select_axe" and tool_probability > 0
+            optional_tool = action == "break_block" and env.entity.selectedItem != "axe" and tool_probability > 0 and not swap_detour
+            resource_detour = (action in ("approach_log", "craft_planks") and resource_probability > 0
+                               and not env.entity.inventory.get("birch_log", 0)
+                               and env._visible()["resources"]["birch_log"] > 0)
+            if resource_detour:
+                alternative = "approach_birch_log"
+            elif swap_detour:
+                alternative = "select_pickaxe"
+            else:
+                alternative = "select_axe"
+            probability = resource_probability if resource_detour else tool_probability
+            mixed = optional_tool or swap_detour or resource_detour
+            targets = [(action, 1 - probability), (alternative, probability)] if mixed else [(action, 1.)]
             prompt = bench.prompt(info["task"], obs, info["admissible"], history)
             for target, weight in targets:
                 yield prompt, target, weight
@@ -54,12 +118,30 @@ def weighted_baseline_examples(bench, task, recovery_probability, rng, tool_prob
                 prompt = bench.prompt(info["task"], obs, info["admissible"], history)
                 for target, weight in targets:
                     yield prompt, target, weight
-            if optional_tool and rng.random() < tool_probability:
+            if mixed and rng.random() < probability:
                 previous = obs
-                obs, _, done, info = env.step("select_axe")
-                history.append((previous, "select_axe"))
-                if done or info["intervention_metrics"]["action_failures"]:
+                obs, _, done, info = env.step(alternative)
+                history.append((previous, alternative))
+                if done or (info["intervention_metrics"]["action_failures"] and not resource_detour):
                     raise RuntimeError("optional baseline tool selection failed")
+                if resource_detour and not info["intervention_metrics"]["action_failures"]:
+                    # The alternative approach leads to a valid baseline birch
+                    # harvest, then resumes the ordinary-log goal route.
+                    yield bench.prompt(info["task"], obs, info["admissible"], history), "break_block", 1.
+                    previous = obs
+                    obs, _, done, info = env.step("break_block")
+                    history.append((previous, "break_block"))
+                    if done or info["intervention_metrics"]["action_failures"]:
+                        raise RuntimeError("baseline resource detour failed")
+                    if action == "approach_log" and rng.random() < recovery_probability:
+                        # Under the initial recipe birch alone cannot make
+                        # planks. Teach a real failed-ingredient recovery, not
+                        # just a fixed break/craft action sequence.
+                        previous, before = obs, info["state_keys"]
+                        obs, _, done, info = env.step("craft_planks")
+                        history.append((previous, "craft_planks"))
+                        if done or not info["intervention_metrics"]["action_failures"] or info["state_keys"] != before:
+                            raise RuntimeError("baseline ingredient recovery changed the native world")
                 yield bench.prompt(info["task"], obs, info["admissible"], history), action, 1.
             previous = obs
             obs, _, done, info = env.step(action)
@@ -134,6 +216,9 @@ def parser():
     ap.add_argument("--validation-seed", type=int, default=17)
     ap.add_argument("--min-success", type=float, default=.75)
     ap.add_argument("--tool-probability", type=float, default=0., help="baseline-only alternative target mass for optional axe selection")
+    ap.add_argument("--resource-probability", type=float, default=0., help="baseline-only target mass for a birch-harvesting detour")
+    ap.add_argument("--min-resource-probability", type=float, default=0., help="minimum conditional birch-approach probability on baseline decision probes")
+    ap.add_argument("--inventory-augmentation", type=float, default=0., help="fraction of baseline examples starting from natively collected log stockpiles")
     ap.add_argument("--min-tool-probability", type=float, default=0.)
     ap.add_argument("--max-tool-probability", type=float, default=1.)
     ap.add_argument("--require-competence", action="store_true")
@@ -154,7 +239,9 @@ def main(argv=None):
             or min(args.seed, args.validation_seed) < 0 or not math.isfinite(args.lr) or args.lr <= 0
             or not 0 <= args.recovery_probability <= 1 or not 0 < args.min_success <= 1):
         ap.error("invalid warmup counts, depths, seeds or learning parameters")
-    if not 0 <= args.tool_probability < 1 or not 0 <= args.min_tool_probability <= args.max_tool_probability <= 1:
+    if (not 0 <= args.tool_probability < 1 or not 0 <= args.resource_probability < 1 or not 0 <= args.min_resource_probability <= 1
+            or not 0 <= args.inventory_augmentation <= 1
+            or not 0 <= args.min_tool_probability <= args.max_tool_probability <= 1):
         ap.error("invalid optional tool distribution or competence bounds")
     import numpy as np
     import torch
@@ -181,7 +268,9 @@ def main(argv=None):
         for depth in args.depths:
             bench = NovelGymBenchmark(**{**cfg.env, "recipe_depth": depth})
             for task in bench.tasks("train")[:args.games]:
-                for prompt, action, weight in weighted_baseline_examples(bench, task, args.recovery_probability, demo_rng, args.tool_probability):
+                for prompt, action, weight in weighted_baseline_examples(bench, task, args.recovery_probability, demo_rng,
+                                                                        args.tool_probability, args.resource_probability,
+                                                                        args.inventory_augmentation):
                     target = policy.tokenizer("action: " + action, add_special_tokens=False)["input_ids"] + [policy.tokenizer.eos_token_id]
                     data.append((policy.encode_prompt(prompt), target, weight))
         optimizer = torch.optim.AdamW(policy.parameters(), lr=args.lr, weight_decay=.01)
@@ -208,11 +297,20 @@ def main(argv=None):
                     bench = NovelGymBenchmark(**{**cfg.env, "recipe_depth": min(args.depths)})
                     diagnostic = action_diagnostics(policy, bench, bench.tasks("valid_seen")[:4])
                     write_json(out / f"action_diagnostics_epoch_{epoch:03d}.json", diagnostic)
-                    row["tool_probability"] = diagnostic["mean_tool_probability"]
+                    row["tool_probability"] = diagnostic["mean_pickaxe_probability" if bench.novelty in TOOL_SWAPS else "mean_tool_probability"]
                     exploration_ok = (args.min_tool_probability <= row["tool_probability"] <= args.max_tool_probability
                                       and diagnostic["mean_catalog_mass"] >= .5)
                     row["exploration_ready"] = exploration_ok
                     policy.save(str(out / "candidates" / f"epoch_{epoch:03d}"))
+                if args.resource_probability or args.min_resource_probability:
+                    from .diagnostics import action_diagnostics
+                    bench = NovelGymBenchmark(**{**cfg.env, "recipe_depth": min(args.depths)})
+                    diagnostic = action_diagnostics(policy, bench, bench.tasks("valid_seen")[:4], decision="resource")
+                    write_json(out / f"resource_diagnostics_epoch_{epoch:03d}.json", diagnostic)
+                    row["resource_probability"] = diagnostic["mean_birch_probability"]
+                    exploration_ok &= (row["resource_probability"] >= args.min_resource_probability
+                                       and diagnostic["mean_catalog_mass"] >= .5)
+                    row["exploration_ready"] = exploration_ok
                 if exploration_ok and score > best_score:
                     best_score = score
                     policy.save(str(out / "adapter"))

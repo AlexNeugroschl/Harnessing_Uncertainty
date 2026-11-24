@@ -91,6 +91,8 @@ def _optional_defaults(data: dict) -> dict:
     if "advantage" in result and "curiosity" in result["advantage"]:
         result["advantage"] = dict(result["advantage"])
         cur = dict(result["advantage"]["curiosity"])
+        if cur.get("failure_signal", "action") == "action":
+            cur.pop("failure_signal", None)
         if cur.get("boost", "none") == "none":
             for key in ("boost", "boost_factor", "boost_updates", "failure_threshold", "failure_ema", "detector_warmup"):
                 cur.pop(key, None)
@@ -103,18 +105,20 @@ def _optional_defaults(data: dict) -> dict:
     elif "nonstationary" in result:
         result["nonstationary"] = dict(result["nonstationary"])
         for key, default in {"feedback": "explicit", "competence_min_success": .1,
-                             "competence_min_successes": 2, "switch_iterations": []}.items():
+                             "competence_min_successes": 2, "switch_iterations": [],
+                             "probe_offsets": [], "minimum_shift_drop": 0.0,
+                             "shift_metric": "success", "recovery_tolerance": .005}.items():
             if result["nonstationary"].get(key) == default:
                 result["nonstationary"].pop(key, None)
     for section, defaults in {
         "train": {"entropy_coef": 0.0, "reward_mode": "trajectory", "mini_batch_size": 0,
                   "shuffle": True, "dual_clip": 0.0, "reward_source": "success",
                   "environment_reward_scale": 1.0, "initial_adapter": "", "initial_adapter_sha256": "", "trace_episodes": 0},
-        "policy": {"amp": False, "vllm_max_num_seqs": 256, "max_prompt_tokens": 0,
+        "policy": {"prefer_cached_model": False, "amp": False, "vllm_max_num_seqs": 256, "max_prompt_tokens": 0,
                    "checkpoint_min_tokens": 0,
                    "score_batch_size": 0, "micro_batch_tokens": 0, "cuda_memory_fraction": 0.0,
                    "head_backend": "checkpoint", "head_checkpointing": True, "deduplicate_responses": False,
-                   "independent_sampling_seeds": False},
+                   "independent_sampling_seeds": False, "deduplicate_advantage_sign": False},
         "eval": {"temperature": None, "sampling_seed": None, "trace_tasks": 2, "trace_steps": 16},
         "advantage": {"entropy_eps": 1e-6, "scale_eps": 0.0},
     }.items():
@@ -187,8 +191,12 @@ def load_config(path: str | None = None, overrides: list[str] | None = None,
     cfg = _build(Config, data)
     cfg.nonstationary.validate(cfg.train.iterations)
     cfg.advantage.curiosity.validate()
-    if cfg.advantage.curiosity.key == "progress" and cfg.benchmark != "novelgym":
+    if cfg.advantage.curiosity.key in ("progress", "progress_focus") and cfg.benchmark != "novelgym":
         raise ValueError("progress novelty requires the native observable inventory/selection adapter")
+    if cfg.advantage.curiosity.key == "progress_focus" and cfg.env.get("novelty") not in ("tool_swap", "tool_resource_swap"):
+        raise ValueError("progress_focus requires the versioned tool-swap adapter")
+    if cfg.advantage.curiosity.failure_signal == "episode" and cfg.benchmark != "novelgym":
+        raise ValueError("episode failure feedback requires the native observable action diagnostics")
     if cfg.train.initial_adapter:
         observed = adapter_fingerprint(cfg.train.initial_adapter)
         if cfg.train.initial_adapter_sha256 and cfg.train.initial_adapter_sha256 != observed:

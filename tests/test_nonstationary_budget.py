@@ -43,6 +43,17 @@ def test_fitting_freezes_common_updates_and_excludes_reused_conditions():
         common_workload(jobs, measurements(), 1, minimum=12)
 
 
+def test_fine_fitting_uses_spare_time_without_changing_legacy_stride(monkeypatch):
+    from benchmarks.nonstationary import budget
+    monkeypatch.setattr(budget, "estimate", lambda n, profile: {"seconds": 100 * n})
+    jobs = lambda n: [{"cfg": n}]
+    fine = common_workload(jobs, {}, 1050, minimum=8, maximum=12, fraction=1, step=1)
+    assert fine["iterations"] == 9 and fine["estimated_seconds"] == 990
+    assert common_workload(jobs, {}, 1050, minimum=8, maximum=12, fraction=1)["iterations"] == 8
+    with pytest.raises(ValueError, match="invalid fitting"):
+        common_workload(jobs, {}, 1050, step=0)
+
+
 @pytest.mark.parametrize("mutation", ["incomplete", "missing_regime", "zero_steps", "missing_eval", "nan_success", "zero_diversity"])
 def test_incomplete_or_invalid_profiles_cannot_fit_an_experiment(mutation):
     data = measurements()

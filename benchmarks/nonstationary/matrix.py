@@ -17,6 +17,7 @@ import time
 from run_benchmarks import ROOT, launch_in_wsl
 from .artifacts import write_json as _write
 from .reporting import read_jsonl, report
+from empg.envs.novelgym_env import NOVELTIES
 
 TREATMENTS = ("none", "constant", "high", "matched", "oracle", "detected", "clock")
 
@@ -132,10 +133,10 @@ def execution_key(cfg):
     return json.dumps([data, weights], sort_keys=True)
 def parser():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--tier", choices=["novelgym_screen", "novelgym", "novelgym_12h", "novelgym_recovery", "novelgym_recovery_12h"], default="novelgym_screen")
+    ap.add_argument("--tier", choices=["novelgym_screen", "novelgym", "novelgym_12h", "novelgym_recovery", "novelgym_recovery_12h", "novelgym_shift", "novelgym_shift_12h", "novelgym_cost", "novelgym_cost_12h"], default="novelgym_screen")
     ap.add_argument("--backbone", choices=["grpo", "empg"], default="grpo")
     ap.add_argument("--depths", type=int, nargs="+", default=[4])
-    ap.add_argument("--novelties", nargs="+", choices=["tool", "recipe", "resource"], default=["tool"])
+    ap.add_argument("--novelties", nargs="+", choices=NOVELTIES, default=["tool"])
     ap.add_argument("--schedules", nargs="+", choices=["switch", "stationary", "recurring"], default=["switch", "stationary"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--treatments", nargs="+", choices=TREATMENTS,

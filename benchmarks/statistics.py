@@ -3,7 +3,7 @@
 import numpy as np
 
 
-def paired_comparison(baseline, candidate, bootstrap=10000, seed=0):
+def paired_comparison(baseline, candidate, bootstrap=10000, seed=0, metric="won"):
     """Runs must contain seed + per_task[{task, won}]. Resample paired seeds and
     tasks independently, reusing the task draw across seeds (crossed bootstrap).
     With one seed the interval describes task variability only.
@@ -19,7 +19,9 @@ def paired_comparison(baseline, candidate, bootstrap=10000, seed=0):
             if run["seed"] in out:
                 raise ValueError("duplicate seed in comparison")
             rows = run["per_task"]
-            values = {row["task"]: float(row["won"]) for row in rows}
+            values = {row["task"]: float(row[metric]) for row in rows}
+            if not all(np.isfinite(v) for v in values.values()):
+                raise ValueError("comparison outcomes must be finite")
             if len(values) != len(rows):
                 raise ValueError("duplicate evaluation task")
             out[run["seed"]] = (values, run.get("protocol"))
@@ -47,7 +49,7 @@ def paired_comparison(baseline, candidate, bootstrap=10000, seed=0):
         tidx = rng.integers(len(tasks), size=(n, 1, len(tasks)))
         draws[start:start + n] = delta[sidx, tidx].mean(axis=(1, 2))
     lo, hi = np.quantile(draws, [0.025, 0.975])
-    return {"delta": float(delta.mean()), "ci95": [float(lo), float(hi)],
+    return {**({"metric": metric} if metric != "won" else {}), "delta": float(delta.mean()), "ci95": [float(lo), float(hi)],
             "degenerate": bool(np.ptp(delta) == 0),
             "seeds": seeds, "n_tasks": len(tasks), "discordant_seed_tasks": int((delta != 0).sum()),
             "seed_deltas": delta.mean(axis=1).tolist(),

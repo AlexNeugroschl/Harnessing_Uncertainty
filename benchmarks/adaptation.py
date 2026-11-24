@@ -20,12 +20,14 @@ class AdaptationProbes:
         self.bench = make_benchmark(cfg.benchmark, **cfg.env)
         self.file = (cfg.run_dir / "adaptation_probes.jsonl").open("w")
         self.seconds = 0.0
+        self.shift_gate = None
 
     def run(self, iteration, **training_cost):
         start = time.perf_counter()
         # Evaluation must not perturb either legacy global RNG, including in
         # serial env mode. policy.sampling separately isolates torch/vLLM RNG.
         py_state, np_state = random.getstate(), np.random.get_state()
+        panels = {}
         try:
             # One wake/sleep (or HF merge/unmerge) for ALL regimes. Each evaluate
             # still resets its sampling stream, so regime order cannot alter it.
@@ -34,12 +36,24 @@ class AdaptationProbes:
                     self.log(f"  adaptation probe after update {iteration}: {regime}")
                     result, _ = evaluate(self.policy, self.cfg, self.log, regime=regime, benchmark=self.bench)
                     result.update(iteration=iteration, regime=regime, **training_cost)
+                    panels[regime] = result
                     self.file.write(json.dumps(result) + "\n")
                     self.file.flush()
         finally:
             random.setstate(py_state)
             np.random.set_state(np_state)
             self.seconds += time.perf_counter() - start
+        nc = self.cfg.nonstationary
+        if nc.minimum_shift_drop and nc.schedule == "switch" and iteration == nc.switch_iteration - 1:
+            from empg.nonstationary import shift_evidence
+            from benchmarks.artifacts import write_json
+            self.shift_gate = shift_evidence(panels[nc.initial_regime], panels[nc.final_regime], nc)
+            write_json(self.cfg.run_dir / "shift_gate.json", self.shift_gate)
+
+    def require_shift(self):
+        if self.shift_gate is not None and not self.shift_gate["passed"]:
+            raise RuntimeError("Non-informative switch: development shift gate failed; see shift_gate.json. "
+                               "Stopped before changed-rule training; do not count this as a recovery result.")
 
     def close(self):
         try:
@@ -84,6 +98,22 @@ def summarize(rows, probes, nc):
               "recovery_env_steps": None, "recovery_response_tokens": None,
               "recovery_training_seconds": None, "probe_count": len(probes)}
     result.update(adaptation_interpretable=False, competence_status="no pre-switch probe")
+    early = [r for r in post if r["iteration"] < nc.switch_iteration + 4]
+    for label, batches in (("early", early), ("post", post)):
+        episodes = sum(r.get("episodes", 0) for r in batches)
+        result[f"{label}_episodes"] = episodes
+        if episodes and all("failed_actions" in r for r in batches):
+            failures = sum(r["failed_actions"] for r in batches)
+            steps = sum(r.get("n_steps", 0) for r in batches)
+            result.update({f"{label}_failed_actions": failures,
+                           f"{label}_failed_actions_per_episode": failures / episodes,
+                           f"{label}_steps_per_episode": steps / episodes,
+                           f"{label}_env_return_per_episode": sum(r.get("env_return_sum", 0.) for r in batches) / episodes,
+                           f"{label}_success": sum(r["success"] * r["episodes"] for r in batches) / episodes,
+                           f"{label}_first_harvest_steps_censored_mean": sum(r["first_harvest_step_sum"] for r in batches) / episodes,
+                           f"{label}_harvest_observed_fraction": sum(r["first_harvest_observed_episodes"] for r in batches) / episodes})
+    result["early_window_updates"] = 4
+    result["early_window_complete"] = len(early) == 4
     if nc.schedule != "switch":
         result["competence_status"] = "not applicable (stationary)"
         return result
@@ -103,18 +133,41 @@ def summarize(rows, probes, nc):
                  successes >= nc.competence_min_successes)
     result["competence_status"] = ("established" if competent else "insufficient pre-switch success"
                                    if successes is not None else "missing per-task probe data")
-    result["adaptation_interpretable"] = competent and bool(after) and result["shift_observed"]
+    score = (lambda p: p["env_return"]) if nc.shift_metric == "env_return" else (lambda p: p["all"])
+    result["recovery_metric"] = nc.shift_metric
+    epsilon = 1e-12 if nc.shift_metric == "env_return" else 0.
+    metric_drop = score(reference) - score(counterfactual[-1]) if counterfactual else None
+    result["immediate_metric_drop"] = metric_drop
+    affected = metric_drop is not None and metric_drop > epsilon
+    if nc.minimum_shift_drop:
+        affected = affected and metric_drop >= nc.minimum_shift_drop - epsilon
+    result["adaptation_interpretable"] = competent and affected and bool(after) and result["shift_observed"]
     if after:
         result["post_shift_success"] = after[-1]["all"]
-    if reference["all"] <= 0:
+    if nc.shift_metric == "success" and reference["all"] <= 0:
         return result
-    target = reference["all"] * nc.recovery_fraction
+    target = (score(reference) - nc.recovery_tolerance if nc.shift_metric == "env_return"
+              else reference["all"] * nc.recovery_fraction)
     result["recovery_target"] = target
-    result["heldout_success_shortfall"] = sum(max(0., target - p["all"]) for p in after)
-    recovered = next((p for p in after if p["all"] >= target), None)
+    if counterfactual and score(counterfactual[-1]) >= target - epsilon:
+        result.update(recovery_status="already above threshold before change", recovery_updates=0,
+                      recovery_env_steps=0, recovery_response_tokens=0, recovery_training_seconds=0.,
+                      adaptation_interpretable=False)
+        return result
+    result["recovery_status"] = "not observed"
+    curve = ([counterfactual[-1]] if counterfactual else []) + sorted(after, key=lambda p: p["iteration"])
+    result["heldout_shortfall_auc_updates"] = sum(
+        (b["iteration"] - a["iteration"]) * (max(0., target - score(a)) + max(0., target - score(b))) / 2
+        for a, b in zip(curve, curve[1:])) if len(curve) > 1 else None
+    result["shortfall_definition"] = f"trapezoidal area of observed positive {nc.shift_metric} threshold deficits times updates"
+    recovered = next((p for p in after if score(p) >= target - epsilon), None)
     boundary = next((r for r in rows if r["iteration"] == nc.switch_iteration - 1), {})
     if recovered:
+        result["recovery_status"] = "first observed crossing"
         result["recovery_updates"] = recovered["iteration"] - nc.switch_iteration + 1
+        earlier = [p["iteration"] for p in curve if p["iteration"] < recovered["iteration"]]
+        lower = max(earlier) - nc.switch_iteration + 2 if earlier else 0
+        result["recovery_updates_interval"] = [lower, result["recovery_updates"]]
         for label, key in (("env_steps", "env_steps_total"), ("response_tokens", "response_tokens_total"),
                            ("training_seconds", "seconds_total")):
             if key in recovered and key in boundary:
@@ -151,9 +204,10 @@ def write_report(runs, out, seeds=None, arms=None):
     text = ("## Adaptation to environment changes\n\n"
             "Extrinsic returns exclude curiosity and formatting penalties. Post-boundary totals use the "
             "configured switch boundary even in stationary controls. Recovery is the first held-out probe "
-            "reaching the configured fraction of pre-switch success in the old regime. "
+            "reaching the configured success fraction or returning within the configured tolerance of old-regime return. "
             "Missing recovery, disabled probes, and a zero pre-switch reference are reported as unavailable. "
-            "Shortfall is a sum over observed probes, not oracle regret.\n\n"
+            "Shortfall is a trapezoidal area over update intervals, not oracle regret. Policies already above "
+            "threshold before the switch have zero recovery updates and are excluded from adaptation interpretation.\n\n"
             "Pre-switch competence must meet both the configured success-rate and successful-task thresholds. "
             "Insufficient competence makes adaptation conclusions inconclusive, even if a descriptive recovery crossing exists.\n\n"
             "| Method | Seed | Schedule | Shift reached | Post-boundary episodes | Extrinsic return | Recovery updates | Competence |\n"

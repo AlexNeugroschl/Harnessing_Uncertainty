@@ -16,6 +16,10 @@ from run_benchmarks import ROOT, launch_in_wsl
 from .artifacts import write_json
 from . import matrix
 from .budget import common_workload, estimate, validate_measurements, verify_identity
+from empg.envs.novelgym_env import NOVELTIES
+
+DEVELOPMENT_TIERS = {"novelgym_recovery_12h": "novelgym_recovery",
+                     "novelgym_shift_12h": "novelgym_shift", "novelgym_cost_12h": "novelgym_cost"}
 
 
 def parser():
@@ -23,7 +27,7 @@ def parser():
     ap.add_argument("--root", default="runs/nonstationary/12h")
     ap.add_argument("--hours", type=float, default=12.)
     ap.add_argument("--depth", type=int, default=8)
-    ap.add_argument("--novelty", choices=["tool", "recipe", "resource"], default="tool")
+    ap.add_argument("--novelty", choices=NOVELTIES, default="tool")
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1])
     ap.add_argument("--treatments", nargs="+", choices=matrix.TREATMENTS,
                     default=["constant", "high", "matched", "oracle", "detected"])
@@ -63,7 +67,7 @@ def matrix_argv(args, adapter, calibration, iterations, policy, *, reserve=False
         raise ValueError("pre-change updates must leave at least one adaptation update")
     argv = ["--tier", args.tier, "--depths", str(args.depth), "--novelties", args.novelty,
             "--seeds", *map(str, [args.reserve_seed if reserve_seed is None else reserve_seed] if reserve else args.seeds),
-            "--treatments", *([t for t in ("constant", "oracle", "detected") if t in args.treatments] if reserve else args.treatments),
+            "--treatments", *([t for t in ("none", "constant", "oracle", "detected") if t in args.treatments] if reserve else args.treatments),
             "--schedules", *(["switch"] if reserve else ["switch", "stationary"]),
             "--eta", str(args.eta), "--boost-factors", str(args.boost_factor), "--boost-updates", str(max(2, iterations // 4)),
             "--switches", str(before + 1), "--initial-adapter", str(adapter),
@@ -120,12 +124,12 @@ def competence(profile, minimum=.75):
 def freeze(args, adapter, calibration_path, available_seconds):
     learning = None
     if args.learning_profile:
-        from .evidence import load_learning_profile
-        learning = load_learning_profile(args.learning_profile, adapter)
+        from .evidence import profile_for_tier
+        learning = profile_for_tier(args.learning_profile, adapter, args.tier)
         if learning["options"]["novelty"] != args.novelty:
             raise ValueError("learning evidence uses a different change family")
         args.learning_settings = learning["settings"]
-    elif args.tier == "novelgym_recovery_12h":
+    elif args.tier in DEVELOPMENT_TIERS:
         raise ValueError("recovery experiments require a passing development learning profile")
     profile = json.loads(Path(calibration_path).read_text())
     validate_measurements(profile)
@@ -136,7 +140,8 @@ def freeze(args, adapter, calibration_path, available_seconds):
     # alter the measured GPU execution shape.
     verify_identity(builder(max(12, args.minimum_updates))[0]["cfg"], profile)
     workload = common_workload(builder, profile, available_seconds,
-                               minimum=args.minimum_updates, maximum=args.maximum_updates)
+                               minimum=args.minimum_updates, maximum=args.maximum_updates,
+                               step=1 if args.tier == "novelgym_cost_12h" else 4)
     jobs = builder(workload["iterations"])
     reserve = []
     if not args.no_reserve and "constant" in args.treatments and any(t in args.treatments for t in ("oracle", "detected")):
@@ -212,23 +217,32 @@ def prepare(args, root, deadline, state):
         attempts = list((root / "preparation").glob("warmup_*"))
         directory = root / "preparation" / f"warmup_{len(attempts) + 1:03d}"
         depths = sorted({2, 4, args.depth})
-        recovery = args.tier == "novelgym_recovery_12h"
-        extra = (["--tier", "novelgym_recovery", "--tool-probability", .05, "--min-tool-probability", .005,
-                  "--max-tool-probability", .25, "--validate-every", 1, "--lr", .00003] if recovery else [])
+        recovery = args.tier in DEVELOPMENT_TIERS
+        development_tier = DEVELOPMENT_TIERS.get(args.tier, "novelgym_recovery")
+        # V4's optional-axe probability bounds do not apply when the axe is
+        # compulsory. V5 qualifies exploration by actual two-seed learning,
+        # while retaining catalog diagnostics and baseline competence checks.
+        tool_bounds = (.005, .25) if args.tier == "novelgym_recovery_12h" else (0., 1.)
+        extra = (["--tier", development_tier, "--tool-probability", .05, "--min-tool-probability", tool_bounds[0],
+                  "--max-tool-probability", tool_bounds[1], "--validate-every", 1, "--lr", .00003] if recovery else [])
+        if args.tier == "novelgym_shift_12h" and args.novelty == "tool_resource_swap":
+            extra += ["--resource-probability", .2, "--min-resource-probability", .02, "--inventory-augmentation", .5]
         command = [sys.executable, "-u", "run_novelgym_warmup.py", "--out", directory,
                    "--depths", *depths, "--epochs", 8 if recovery else 12,
                    "--games", 4 if recovery else 8, "--require-competence", *extra]
         _phase(command, deadline, cap=args.warmup_hours * 3600)
         adapter = directory / "adapter"
-    if args.tier == "novelgym_recovery_12h":
+    if args.tier in DEVELOPMENT_TIERS:
         if not args.learning_profile:
             attempts = list((root / "preparation").glob("pilot_*"))
             directory = root / "preparation" / f"pilot_{len(attempts) + 1:03d}"
             _phase([sys.executable, "-u", "run_novelgym_pilot.py", "--initial-adapter", adapter,
-                    "--novelty", args.novelty, "--out", directory, "--hours", 1.], deadline)
+                    "--novelty", args.novelty, "--out", directory, "--hours", 1.,
+                    *(["--curiosity-key", "progress_focus"] if args.tier == "novelgym_shift_12h" else []),
+                    "--tier", DEVELOPMENT_TIERS[args.tier]], deadline)
             args.learning_profile = str(directory / "learning_profile.json")
-        from .evidence import load_learning_profile
-        args.learning_settings = load_learning_profile(args.learning_profile, adapter)["settings"]
+        from .evidence import profile_for_tier
+        args.learning_settings = profile_for_tier(args.learning_profile, adapter, args.tier)["settings"]
         state["learning_profile"] = str(args.learning_profile)
     if args.calibration:
         calibration = Path(args.calibration).resolve()
@@ -236,12 +250,16 @@ def prepare(args, root, deadline, state):
             raise ValueError("the explicitly supplied calibration file does not exist")
     else:
         from empg.config import adapter_fingerprint
+        from .calibration import execution_fingerprint
         candidates = sorted((root / "preparation").glob("calibration_*/calibration.json"), reverse=True)
         expected = adapter_fingerprint(adapter)
+        execution = execution_fingerprint()
         calibration = None
         for candidate in candidates:
             data = json.loads(candidate.read_text())
-            if data.get("complete") and data.get("identity", {}).get("initial_adapter_sha256") == expected:
+            identity = data.get("identity", {})
+            if (data.get("complete") and identity.get("initial_adapter_sha256") == expected
+                    and identity.get("execution_sha256") == execution):
                 calibration = candidate
                 break
         if calibration is None:
@@ -321,10 +339,10 @@ def main(argv=None):
             write_json(plan_path, frozen)
         else:
             if "learning_profile" in frozen:
-                from .evidence import file_sha256, load_learning_profile
+                from .evidence import file_sha256, profile_for_tier
                 if file_sha256(frozen["learning_profile"]) != frozen["learning_profile_sha256"]:
                     raise ValueError("learning evidence changed after the plan was frozen")
-                learned = load_learning_profile(frozen["learning_profile"], frozen["initial_adapter"])
+                learned = profile_for_tier(frozen["learning_profile"], frozen["initial_adapter"], args.tier)
                 args.learning_settings = learned["settings"]
                 if args.learning_settings != frozen["shared_settings"]:
                     raise ValueError("frozen shared learning settings differ")
@@ -334,6 +352,16 @@ def main(argv=None):
             profile = json.loads(payload)
             for job in deserialize_jobs(frozen["jobs"]):
                 verify_identity(job["cfg"], profile)
+            # The child matrix reads presets again. Reject changed YAML/defaults
+            # before it can execute a different workload from the reviewed plan.
+            from empg.config import config_matches
+            rebuilt = build_jobs(args, frozen["initial_adapter"], frozen["calibration"],
+                                 frozen["workload"]["iterations"], frozen["policy"])
+            if (len(rebuilt) != len(frozen["jobs"]) or any(
+                    not config_matches(saved["config"], current["cfg"])
+                    or saved.get("alias_of") != current.get("alias_of")
+                    for saved, current in zip(frozen["jobs"], rebuilt))):
+                raise ValueError("presets or defaults changed since the plan was frozen; use a fresh --root")
         state.update(status="prepared", workload=frozen["workload"])
         write_json(root / "system_run.json", state)
         if args.prepare_only:

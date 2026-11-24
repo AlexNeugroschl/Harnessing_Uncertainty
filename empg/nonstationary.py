@@ -6,6 +6,7 @@ step with observable state; no phase label enters observations or state keys.
 
 from dataclasses import dataclass, field, replace
 import hashlib
+import math
 import re
 
 
@@ -33,6 +34,7 @@ class NonstationaryConfig:
     consume_inspection: bool = False       # otherwise reusable until reset
     feedback: str = "explicit"            # explicit hints | generic failure feedback
     probe_every: int = 0                  # 0 disables ALL intermediate evaluation
+    probe_offsets: list[int] = field(default_factory=list)  # updates after each boundary; 0 is pre-change
     probe_tasks: int = 12                 # fixed panel; 0 = entire split
     probe_split: str = "valid_seen"
     probe_regimes: list[str] = field(default_factory=lambda: ["baseline", "inspection"])
@@ -41,6 +43,9 @@ class NonstationaryConfig:
     recovery_fraction: float = 0.9
     competence_min_success: float = 0.1
     competence_min_successes: int = 2
+    minimum_shift_drop: float = 0.0       # >0 requires an informative paired pre-change shock
+    shift_metric: str = "success"        # success | env_return
+    recovery_tolerance: float = .005     # return recovery: within this amount of pre-switch return
 
     def validate(self, iterations=None):
         if not self.enabled:
@@ -75,6 +80,16 @@ class NonstationaryConfig:
             raise ValueError("recurring requires at least two switch_iterations")
         if self.probe_every < 0 or self.probe_tasks < 0 or self.probe_seed < 0:
             raise ValueError("nonstationary probe counts/seed must be nonnegative")
+        if (any(type(i) is not int or i < 0 for i in self.probe_offsets) or
+                self.probe_offsets != sorted(set(self.probe_offsets))):
+            raise ValueError("probe_offsets must be sorted unique nonnegative integers")
+        if not 0 <= self.minimum_shift_drop <= 1:
+            raise ValueError("minimum_shift_drop must be in [0, 1]")
+        if self.shift_metric not in ("success", "env_return") or not 0 <= self.recovery_tolerance < 1:
+            raise ValueError("invalid shift metric or return recovery tolerance")
+        if self.minimum_shift_drop and (not self.probe_every or self.initial_regime not in self.probe_regimes
+                                        or self.final_regime not in self.probe_regimes):
+            raise ValueError("the shift gate requires probes of both regimes")
         if self.probe_split not in ("valid_seen", "valid_unseen"):
             raise ValueError("probes must use a held-out split")
         if not self.probe_regimes or len(set(self.probe_regimes)) != len(self.probe_regimes) or any(
@@ -116,11 +131,59 @@ class NonstationaryConfig:
         points = {0, iterations, *range(self.probe_every, iterations + 1, self.probe_every)}
         # Include identical boundary probes for stationary controls, too.
         points.update(i for p in self.change_points() for i in (p - 1, p) if 0 <= i <= iterations)
+        points.update(p - 1 + offset for p in self.change_points() for offset in self.probe_offsets
+                      if 0 <= p - 1 + offset <= iterations)
         return sorted(points)
 
     def probe_eval_config(self, ec):
         return replace(ec, split=self.probe_split, max_tasks=self.probe_tasks,
                        selection_seed=self.probe_seed, sampling_seed=self.probe_seed)
+
+
+def shift_evidence(old, changed, nc):
+    """Paired development-only screen before any changed-rule gradient update.
+
+    The counterfactual uses the SAME policy, tasks and evaluation sampling seed.
+    This measures task suitability, not a treatment effect or significance test.
+    """
+    def protocol(panel):
+        result = dict(panel["protocol"])
+        result.pop("regime", None)  # legacy test fixtures
+        if "intervention" in result:
+            result["intervention"] = {k: v for k, v in result["intervention"].items() if k != "regime"}
+        return result
+    if protocol(old) != protocol(changed) or protocol(old).get("split") != "valid_seen":
+        raise ValueError("shift evidence requires identical development evaluation protocols")
+    def outcomes(panel):
+        rows = panel["per_task"]
+        if not rows or any(type(r["won"]) is not bool for r in rows):
+            raise ValueError("shift evidence requires nonempty binary task outcomes")
+        values = {r["task"]: r["won"] for r in rows}
+        if len(values) != len(rows):
+            raise ValueError("duplicate shift evidence tasks")
+        return values
+    left, right = outcomes(old), outcomes(changed)
+    if left.keys() != right.keys():
+        raise ValueError("shift evidence requires paired task panels")
+    before, after = sum(left.values()) / len(left), sum(right.values()) / len(right)
+    competent = before >= nc.competence_min_success and sum(left.values()) >= nc.competence_min_successes
+    target = before * nc.recovery_fraction
+    affected = before - after >= nc.minimum_shift_drop and after < target
+    extra = {"metric": nc.shift_metric}
+    if nc.shift_metric == "env_return":
+        old_return = sum(r["env_return"] for r in old["per_task"]) / len(left)
+        new_return = sum(r["env_return"] for r in changed["per_task"]) / len(right)
+        if not all(math.isfinite(v) for v in (old_return, new_return)):
+            raise ValueError("finite environment returns are required")
+        target = old_return - nc.recovery_tolerance
+        affected = old_return - new_return >= nc.minimum_shift_drop - 1e-12 and new_return < target - 1e-12
+        extra.update(pre_change_return=old_return, changed_rule_return_before_learning=new_return,
+                     return_drop=old_return - new_return)
+    return {**extra, "passed": competent and affected, "pre_change_success": before,
+            "changed_rule_success_before_learning": after, "immediate_shift_drop": before - after,
+            "minimum_shift_drop": nc.minimum_shift_drop, "recovery_target": target,
+            "tasks": len(left), "competent": competent, "affected": affected,
+            "note": "development suitability gate; no changed-rule updates or final-test tasks used"}
 
 
 class InspectionEnv:

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib.util
 import hashlib
+import json
 import os
 import shutil
 import tempfile
@@ -39,6 +40,7 @@ from empg.scoring import chunked_scores, analytic_scores
 @dataclass
 class PolicyConfig:
     model_name: str = "Qwen/Qwen2.5-1.5B-Instruct"
+    prefer_cached_model: bool = False  # use a complete local snapshot to avoid Hub metadata/save-adapter stalls
     dtype: str = "bfloat16"
     lora_r: int = 16             # 0 disables LoRA (full fine-tuning)
     lora_alpha: int = 32
@@ -60,6 +62,7 @@ class PolicyConfig:
     head_backend: str = "checkpoint"  # checkpoint (reference) | analytic (exact custom backward)
     head_checkpointing: bool = True
     deduplicate_responses: bool = False  # exact shared scoring / weighted PPO rows; native research preset
+    deduplicate_advantage_sign: bool = False  # measured opt-in: PPO is linear within each advantage sign
     independent_sampling_seeds: bool = False  # independent reproducible requests inside explicit sampling streams
     chunked_head: bool = True   # false: dense reference path for equivalence/profiling
     backend: str = "hf"          # generation engine: hf | vllm (scoring/training are always HF)
@@ -70,6 +73,36 @@ class PolicyConfig:
     # Eager mode preserves the old memory profile. The fast preset bounds graph
     # capture to the actual batch size; generation, not env stepping, dominates.
     vllm_enforce_eager: bool = True
+
+
+def model_source(cfg):
+    """Prefer a complete cached snapshot, with normal downloads on cache misses.
+
+    Using its directory also keeps PEFT adapter saving and vLLM initialization
+    local. A partial snapshot must not prevent a first-time model download.
+    """
+    if not cfg.prefer_cached_model or Path(cfg.model_name).is_dir():
+        return cfg.model_name
+    from huggingface_hub import try_to_load_from_cache
+    # snapshot_download(local_files_only=True) can reject usable weights because
+    # documentation is uncached. Resolve one cached file, then check the actual
+    # inference requirements ourselves, without probing the network.
+    cached_config = try_to_load_from_cache(cfg.model_name, "config.json")
+    if not isinstance(cached_config, str):
+        return cfg.model_name
+    directory = Path(cached_config).parent
+    required = ["config.json", "tokenizer_config.json", "tokenizer.json"]
+    if not all((directory / name).is_file() for name in required):
+        return cfg.model_name
+    for prefix, suffix in (("model", "safetensors"), ("pytorch_model", "bin")):
+        if (directory / f"{prefix}.{suffix}").is_file():
+            return str(directory)
+        index = directory / f"{prefix}.{suffix}.index.json"
+        if index.is_file():
+            shards = set(json.loads(index.read_text())["weight_map"].values())
+            if shards and all((directory / name).is_file() for name in shards):
+                return str(directory)
+    return cfg.model_name
 
 
 class LLMPolicy:
@@ -90,18 +123,19 @@ class LLMPolicy:
             raise RuntimeError("vLLM is not installed in this interpreter. Use ~/venvs/empg-vllm "
                                "or override policy.backend=hf; see README.")
         self.cfg = cfg
+        self._model_source = model_source(cfg)
         self.seed = seed
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if cfg.cuda_memory_fraction and torch.device(self.device).type == "cuda":
             index = torch.device(self.device).index
             torch.cuda.set_per_process_memory_fraction(float(cfg.cuda_memory_fraction),
                                                        torch.cuda.current_device() if index is None else index)
-        self.tokenizer = AutoTokenizer.from_pretrained(cfg.model_name)
+        self.tokenizer = AutoTokenizer.from_pretrained(self._model_source)
         self.tokenizer.padding_side = "left"
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         dtype = getattr(torch, cfg.dtype) if self.device != "cpu" else torch.float32
-        model = AutoModelForCausalLM.from_pretrained(cfg.model_name, dtype=dtype)
+        model = AutoModelForCausalLM.from_pretrained(self._model_source, dtype=dtype)
         if cfg.gradient_checkpointing:
             model.gradient_checkpointing_enable()
             model.enable_input_require_grads()
@@ -320,7 +354,7 @@ class LLMPolicy:
             while rank < c.lora_r:
                 rank *= 2
             lora = dict(enable_lora=True, max_lora_rank=rank, max_loras=1)
-        return LLM(model=c.model_name, dtype=c.dtype, seed=self.seed,
+        return LLM(model=self._model_source, dtype=c.dtype, seed=self.seed,
                    gpu_memory_utilization=c.vllm_gpu_memory_utilization,
                    max_model_len=c.vllm_max_model_len, max_num_seqs=c.vllm_max_num_seqs,
                    enforce_eager=c.vllm_enforce_eager,

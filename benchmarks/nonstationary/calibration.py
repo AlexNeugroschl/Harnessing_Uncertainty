@@ -15,21 +15,32 @@ import sys
 import time
 
 from .artifacts import write_json
+from empg.envs.novelgym_env import NOVELTIES
 
 SCHEMA = 1
+
+
+def execution_fingerprint():
+    """Identify the executable training/evaluation path without loading a GPU."""
+    root = Path(__file__).resolve().parents[2]
+    files = [root / "empg" / name for name in ("policy.py", "scoring.py", "trainer.py", "loss.py", "rollout.py",
+             "curiosity.py", "advantages.py", "diagnostics.py", "envs/novelgym_env.py", "nonstationary.py")]
+    files += [root / "benchmarks" / "adaptation.py", root / "benchmarks" / "nonstationary" / "evidence.py"]
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def runtime_identity(cfg):
     from empg.config import config_dict
     import torch
-    root = Path(__file__).resolve().parents[2]
-    files = [root / "empg" / name for name in ("policy.py", "scoring.py", "trainer.py", "loss.py", "rollout.py",
-             "curiosity.py", "advantages.py", "diagnostics.py", "envs/novelgym_env.py")]
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(path.read_bytes())
     data = config_dict(cfg)
-    return {"schema": SCHEMA, "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+    source_metadata = {}
+    if cfg.policy.prefer_cached_model:
+        from empg.policy import model_source
+        source_metadata["resolved_model_source"] = model_source(cfg.policy)
+    return {**source_metadata, "schema": SCHEMA, "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
             "vram_bytes": torch.cuda.get_device_properties(0).total_memory if torch.cuda.is_available() else 0,
             "torch": torch.__version__, "cuda": torch.version.cuda,
             "vllm": importlib.metadata.version("vllm") if cfg.policy.backend == "vllm" else None,
@@ -37,7 +48,7 @@ def runtime_identity(cfg):
             "evaluation": {k: getattr(cfg.eval, k) for k in ("batch_envs", "max_steps", "greedy", "temperature")},
             "intervention": {"change": cfg.nonstationary.change, "feedback": cfg.nonstationary.feedback},
             "intrinsic": {k: getattr(cfg.advantage.curiosity, k) for k in ("key", "bonus", "scope", "mode")},
-            "initial_adapter_sha256": cfg.train.initial_adapter_sha256, "execution_sha256": digest.hexdigest(),
+            "initial_adapter_sha256": cfg.train.initial_adapter_sha256, "execution_sha256": execution_fingerprint(),
             "train": {k: getattr(cfg.train, k) for k in ("games_per_iter", "group_size", "max_steps", "ppo_epochs",
                 "mini_batch_size", "mini_batches", "shuffle", "kl_coef", "entropy_coef", "reward_mode", "reward_source",
                 "lr", "weight_decay", "clip_low", "clip_high", "dual_clip")}}
@@ -178,9 +189,14 @@ def tune(cfg, out, repeats=3):
     """Compare checkpoint policies on shared data; retain a measured safe choice."""
     from benchmarks.tune_updates import profile
     out = Path(out)
-    variants = (["reference", "micro4"] if cfg.env.get("suite_version") == 4 else
+    cost_study = cfg.env.get("action_cost", 0) > 0
+    variants = (["reference", "signed", "signed_micro4"] if cost_study else
+                ["reference", "micro4"] if cfg.env.get("suite_version", 3) >= 4 else
                 ["reference", "native_selective2", "selective900"])
-    result = profile(cfg, 6, cfg.train.games_per_iter * cfg.train.group_size, repeats,
+    # Full episodes expose cost/length-dependent advantages; six equal-length
+    # prefixes would hide the workload that signed deduplication accelerates.
+    turns = cfg.train.max_steps if cost_study else 6
+    result = profile(cfg, turns, cfg.train.games_per_iter * cfg.train.group_size, repeats,
         variants, rollout_cache=out / "tuning_rollout.json",
         out=out / "tuning.json")
     tolerance, reference_noise = update_tolerance(result["updates"], cfg.train.lr)
@@ -190,13 +206,14 @@ def tune(cfg, out, repeats=3):
     median = {name: statistics.median(r["seconds"] for r in rows) for name, rows in valid.items()}
     best = min(median, key=median.get)
     # A small timing gain does not justify changing the production kernel shape.
-    fraction = .90 if cfg.env.get("suite_version") == 4 else .95
+    fraction = .90 if cfg.env.get("suite_version", 3) >= 4 else .95
     if median[best] >= fraction * median["reference"]:
         best = "reference"
     selected = valid[best][0]["policy"]
     cfg = dataclasses.replace(cfg, policy=dataclasses.replace(cfg.policy, **{
         key: selected.get(key, getattr(cfg.policy, key)) for key in
-        ("micro_batch_size", "score_batch_size", "micro_batch_tokens", "checkpoint_min_tokens")}))
+        ("micro_batch_size", "score_batch_size", "micro_batch_tokens", "checkpoint_min_tokens",
+         "deduplicate_responses", "deduplicate_advantage_sign")}))
     if best != "reference":
         # Force the selected adaptive checkpoint policy through the configured
         # maximum context with a real sleeping inference worker before use.
@@ -228,7 +245,9 @@ def tune(cfg, out, repeats=3):
                     micro_batch_size=result["config"]["policy"]["micro_batch_size"],
                     score_batch_size=result["config"]["policy"].get("score_batch_size", 0),
                     micro_batch_tokens=result["config"]["policy"].get("micro_batch_tokens", 0),
-                    checkpoint_min_tokens=result["config"]["policy"].get("checkpoint_min_tokens", 0)))
+                    checkpoint_min_tokens=result["config"]["policy"].get("checkpoint_min_tokens", 0),
+                    deduplicate_responses=result["config"]["policy"].get("deduplicate_responses", False),
+                    deduplicate_advantage_sign=result["config"]["policy"].get("deduplicate_advantage_sign", False)))
     write_json(out / "selection.json", {"selected": best, "median_seconds": median, "policy": dataclasses.asdict(cfg.policy),
                                         "adapter_tolerance": tolerance, "reference_repeatability_noise": reference_noise,
                                         "minimum_relative_speedup": 1 - fraction, "rejected": rejected})
@@ -243,7 +262,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--initial-adapter", required=True)
     ap.add_argument("--depth", type=int, default=8)
-    ap.add_argument("--novelty", choices=["tool", "recipe", "resource"], default="tool")
+    ap.add_argument("--novelty", choices=NOVELTIES, default="tool")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--out", default="runs/nonstationary/calibration")
     ap.add_argument("--tune", action="store_true")
@@ -258,8 +277,8 @@ def main(argv=None):
     overrides = [f"train.initial_adapter={args.initial_adapter}",
         f"env.recipe_depth={args.depth}", f"env.novelty={args.novelty}", f"train.max_steps={horizon}", f"eval.max_steps={horizon}"]
     if args.learning_profile:
-        from .evidence import load_learning_profile
-        learning = load_learning_profile(args.learning_profile, args.initial_adapter)
+        from .evidence import profile_for_tier
+        learning = profile_for_tier(args.learning_profile, args.initial_adapter, args.tier)
         overrides += [f"{k}={json.dumps(v)}" for k, v in learning["settings"].items()]
     cfg = load("grpo", args.tier, overrides)
     if args.tune:

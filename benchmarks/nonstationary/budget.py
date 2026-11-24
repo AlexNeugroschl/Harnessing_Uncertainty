@@ -69,21 +69,23 @@ def estimate(cfg, profile, *, train=True, evaluate=True):
             "startup_seconds": startup, "safety_multiplier": 1.10}
 
 
-def common_workload(build_jobs, profile, seconds, *, minimum=12, maximum=200, fraction=.92):
+def common_workload(build_jobs, profile, seconds, *, minimum=12, maximum=200, fraction=.92, step=4):
     if (not math.isfinite(seconds) or seconds <= 0 or not 0 < fraction <= 1
-            or minimum < 4 or maximum < minimum):
+            or minimum < 4 or maximum < minimum or not isinstance(step, int) or step < 1):
         raise ValueError("invalid fitting budget or update bounds")
     target = seconds * fraction
     best = None
-    # At most 50 candidates; no model or environments are created here.
-    for iterations in range(4 * math.ceil(minimum / 4), maximum + 1, 4):
+    # Preserve the legacy stride by default. Finer fitting can use spare time
+    # for additional adaptation rounds without changing any arm's budget.
+    for iterations in range(step * math.ceil(minimum / step), maximum + 1, step):
         jobs = build_jobs(iterations)
         total = 90 + sum(estimate(j["cfg"], profile)["seconds"] for j in jobs if "alias_of" not in j)
         if total > target:
             break
         best = {"iterations": iterations, "estimated_seconds": total,
                 "target_seconds": target, "available_seconds": seconds,
-                "safety_fraction": fraction, "unique_runs": sum("alias_of" not in j for j in jobs)}
+                "safety_fraction": fraction, "unique_runs": sum("alias_of" not in j for j in jobs),
+                **({"update_step": step} if step != 4 else {})}
     if best is None:
         raise ValueError("the minimum matched experiment does not fit; reduce conditions/seeds or increase hours")
     return best

@@ -47,8 +47,20 @@ def inspect_run(cfg):
     initial = panel(cfg.nonstationary.switch_iteration - 1, "novelty")
     final = panel(cfg.train.iterations, "novelty")
     result = gate(initial, final)
+    if cfg.nonstationary.shift_metric == "env_return":
+        before = sum(r["env_return"] for r in initial["per_task"]) / len(initial["per_task"])
+        after = sum(r["env_return"] for r in final["per_task"]) / len(final["per_task"])
+        result.update(learning_metric="env_return", initial_return=before, final_return=after,
+                      return_gain=after - before, minimum_return_gain=.01,
+                      passed=result["final_success"] >= .5 and after - before >= .01 - 1e-12)
+        result.pop("minimum_gain", None)
     old = panel(cfg.train.iterations, "baseline")["all"]
     pre = panel(cfg.nonstationary.switch_iteration - 1, "baseline")["all"]
+    if cfg.nonstationary.minimum_shift_drop:
+        from empg.nonstationary import shift_evidence
+        result["shift_gate"] = shift_evidence(panel(cfg.nonstationary.switch_iteration - 1, "baseline"),
+                                             initial, cfg.nonstationary)
+        result["passed"] &= result["shift_gate"]["passed"]
     result.update(old_rule_retention=old, pre_change_success=pre,
                   initial_checkpoint_success=panel(0, "novelty")["all"],
                   successful_training_episodes=sum(round(r["success"] * r["episodes"]) for r in metrics
@@ -57,7 +69,7 @@ def inspect_run(cfg):
     return result
 
 
-def load_learning_profile(path, adapter):
+def load_learning_profile(path, adapter, *, suite_version=None, action_cost=None, shift_metric=None):
     from empg.config import adapter_fingerprint
     data = json.loads(Path(path).read_text())
     if (data.get("schema") != 1 or not data.get("complete") or not data.get("passed")
@@ -67,7 +79,7 @@ def load_learning_profile(path, adapter):
     if (set(settings) != {"train.lr", "train.entropy_coef", "advantage.curiosity.key"}
             or not math.isfinite(settings["train.lr"]) or settings["train.lr"] <= 0
             or not math.isfinite(settings["train.entropy_coef"]) or settings["train.entropy_coef"] < 0
-            or settings["advantage.curiosity.key"] not in ("parsed", "progress")):
+            or settings["advantage.curiosity.key"] not in ("parsed", "progress", "progress_focus")):
         raise ValueError("invalid shared learning settings")
     selected = [row for row in data["runs"] if row["candidate"] == data["selected"]]
     seeds = {row["seed"] for row in selected}
@@ -79,17 +91,39 @@ def load_learning_profile(path, adapter):
             if file_sha256(filename) != expected:
                 raise ValueError("learning evidence changed after the pilot")
         cfg = _build(Config, row["config"])
+        if suite_version is not None and cfg.env.get("suite_version") != suite_version:
+            raise ValueError("learning evidence uses a different suite version")
+        if action_cost is not None and cfg.env.get("action_cost", 0.) != action_cost:
+            raise ValueError("learning evidence uses a different action cost")
+        if shift_metric is not None and cfg.nonstationary.shift_metric != shift_metric:
+            raise ValueError("learning evidence uses a different adaptation metric")
+        minimum_drop = .015 if cfg.nonstationary.shift_metric == "env_return" else .25
+        if cfg.env.get("suite_version") == 5 and cfg.nonstationary.minimum_shift_drop < minimum_drop:
+            raise ValueError("suite-v5 learning evidence requires the informative-shift gate")
+        if cfg.nonstationary.shift_metric == "env_return" and cfg.env.get("action_cost", 0.) <= 0:
+            raise ValueError("return-based learning evidence requires the declared action cost")
+        if ("novelty" in data.get("options", {}) and
+                cfg.env.get("novelty") != data["options"]["novelty"]):
+            raise ValueError("learning evidence configuration differs from the declared change family")
         if cfg.train.initial_adapter_sha256 != data["initial_adapter_sha256"]:
             raise ValueError("learning runs must start from the shared baseline-only checkpoint")
         if cfg.policy.temperature != 1. or cfg.policy.top_p != 1.:
             raise ValueError("learning evidence must use the scored on-policy training distribution")
         if not inspect_run(cfg)["passed"]:
             raise ValueError("saved development trajectories do not pass the learning gate")
-        if cfg.env.get("suite_version") != 4 or cfg.nonstationary.probe_split != "valid_seen":
-            raise ValueError("learning evidence must use suite-v4 development tasks")
+        if cfg.env.get("suite_version") not in (4, 5) or cfg.nonstationary.probe_split != "valid_seen":
+            raise ValueError("learning evidence must use versioned development tasks")
         for key, value in settings.items():
             section, name = key.rsplit(".", 1)
             node = cfg.advantage.curiosity if section == "advantage.curiosity" else cfg.train
             if getattr(node, name) != value:
                 raise ValueError("shared settings differ from the checked learning pilot")
     return data
+
+
+def profile_for_tier(path, adapter, tier):
+    """Recheck the objective as well as the model and development outcomes."""
+    from benchmarks.common import load
+    template = load("grpo", tier)
+    return load_learning_profile(path, adapter, suite_version=template.env["suite_version"],
+        action_cost=template.env.get("action_cost", 0.), shift_metric=template.nonstationary.shift_metric)

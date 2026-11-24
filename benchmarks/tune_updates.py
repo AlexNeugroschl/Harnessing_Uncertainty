@@ -29,6 +29,9 @@ def candidates(cfg):
     p = cfg.policy
     return [
         ("reference", replace(p)),
+        ("signed", replace(p, deduplicate_responses=True, deduplicate_advantage_sign=True)),
+        ("signed_micro4", replace(p, deduplicate_responses=True, deduplicate_advantage_sign=True,
+                                  micro_batch_size=4)),
         ("score4", replace(p, score_batch_size=4)),
         ("micro4", replace(p, score_batch_size=4, micro_batch_size=4)),
         ("chunk256", replace(p, score_batch_size=4, micro_batch_size=4, head_chunk_size=256)),

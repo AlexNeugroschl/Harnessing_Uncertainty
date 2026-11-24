@@ -17,6 +17,7 @@ import subprocess
 from run_benchmarks import ROOT, launch_in_wsl
 from .artifacts import write_json, read_jsonl
 from .evidence import file_sha256, inspect_run
+from empg.envs.novelgym_env import NOVELTIES
 
 
 def parser():
@@ -24,13 +25,13 @@ def parser():
     ap.add_argument("--initial-adapter")
     ap.add_argument("--out", default="runs/nonstationary/recovery_pilot")
     ap.add_argument("--depth", type=int, default=2)
-    ap.add_argument("--novelty", choices=["tool", "recipe", "resource"], default="tool")
+    ap.add_argument("--novelty", choices=NOVELTIES, default="tool")
     ap.add_argument("--seeds", type=int, nargs="+", default=[101, 102])
     ap.add_argument("--updates", type=int, default=16)
     ap.add_argument("--pre-change-updates", type=int, default=4)
     ap.add_argument("--learning-rates", type=float, nargs="+", default=[3e-6, 1e-5])
     ap.add_argument("--entropy-coefs", type=float, nargs="+", default=[.01])
-    ap.add_argument("--curiosity-key", choices=["progress", "parsed"], default="progress")
+    ap.add_argument("--curiosity-key", choices=["progress", "progress_focus", "parsed"], help="defaults to the selected tier")
     ap.add_argument("--hours", type=float, default=1.)
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--tier", default="novelgym_recovery", help=argparse.SUPPRESS)
@@ -45,8 +46,9 @@ def write_pilot_report(profile, root):
     text = ("# Development recovery pilot\n\n"
             "Same baseline-only initialization; constant curiosity; independent reproducible evaluation requests. "
             "These are development learnability checks on eight fixed tasks, not confirmation of a boost benefit.\n\n"
-            "| Candidate | Seed | Pre-change counterfactual | Final changed-rule | Gain | Old-rule retention | Gate |\n"
-            "|---|---:|---:|---:|---:|---:|---|\n")
+            "Cost-based screens require return improvement, even when success is unchanged.\n\n"
+            "| Candidate | Seed | Pre-change counterfactual | Final changed-rule | Success gain | Return gain | Old-rule retention | Gate |\n"
+            "|---|---:|---:|---:|---:|---:|---:|---|\n")
     for row in profile["runs"]:
         cfg = _build(Config, row["config"])
         jobs.append({"cfg": cfg, "depth": cfg.env["recipe_depth"], "novelty": cfg.env["novelty"],
@@ -54,8 +56,9 @@ def write_pilot_report(profile, root):
         panels[str(cfg.run_dir)] = {"metrics": read_jsonl(cfg.run_dir / "metrics.jsonl"),
                                     "probes": read_jsonl(cfg.run_dir / "adaptation_probes.jsonl")}
         checked = inspect_run(cfg)
+        return_gain = f"{checked['return_gain']:+.4f}" if "return_gain" in checked else "n/a"
         text += (f"| {row['candidate']} | {row['seed']} | {100 * checked['initial_success']:.1f}% | "
-                 f"{100 * checked['final_success']:.1f}% | {100 * checked['gain']:+.1f} pp | "
+                 f"{100 * checked['final_success']:.1f}% | {100 * checked['gain']:+.1f} pp | {return_gain} | "
                  f"{100 * checked['old_rule_retention']:.1f}% | {'pass' if checked['passed'] else 'fail'} |\n")
     (root / "comparison.md").write_text(text, encoding="utf-8")
     write_json(root / "learning_curves.json", panels)
@@ -83,6 +86,8 @@ def main(argv=None):
         raise ValueError("invalid learning pilot configuration")
     os.chdir(ROOT)
     from benchmarks.common import load
+    if args.curiosity_key is None:
+        args.curiosity_key = load("grpo", args.tier).advantage.curiosity.key
     from benchmarks.process import run_process
     from benchmarks.suite import _finished
     from empg.config import adapter_fingerprint
@@ -115,6 +120,11 @@ def main(argv=None):
                     except (subprocess.TimeoutExpired, subprocess.CalledProcessError, KeyboardInterrupt) as error:
                         status = 124 if isinstance(error, subprocess.TimeoutExpired) else 130 if isinstance(error, KeyboardInterrupt) else error.returncode
                         result.update(status="deadline_reached" if status == 124 else "interrupted" if status == 130 else "phase_failed")
+                        shift_gate = cfg.run_dir / "shift_gate.json"
+                        if shift_gate.exists():
+                            result["last_shift_gate"] = json.loads(shift_gate.read_text())
+                            if not result["last_shift_gate"]["passed"]:
+                                result["status"] = "shift_gate_failed"
                         write_json(root / "learning_profile.json", result)
                         return status
                 checked = inspect_run(cfg)
@@ -125,7 +135,11 @@ def main(argv=None):
                 result["runs"].append(row)
                 write_json(root / "learning_profile.json", result)
                 print(json.dumps({"candidate": candidate, "seed": seed, "gate": checked}), flush=True)
-            if all(row["gate"]["passed"] for row in candidate_rows):
+                if not checked["passed"]:
+                    # Passing every seed is impossible once one failed. Do not
+                    # spend GPU time on the remaining seeds of this candidate.
+                    break
+            if len(candidate_rows) == len(args.seeds) and all(row["gate"]["passed"] for row in candidate_rows):
                 result.update(passed=True, selected=candidate, settings={"train.lr": lr, "train.entropy_coef": entropy,
                               "advantage.curiosity.key": args.curiosity_key})
                 break

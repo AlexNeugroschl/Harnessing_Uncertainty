@@ -6,27 +6,36 @@ crafting suite backed by the pinned NovelGridWorldsV2 engine. Tasks require
 multi-stage plans; tool, recipe, resource, or reward rules can change during
 training. These are custom experiments, not published NovelGym benchmark scores.
 
-The 12-hour experiment compares constant curiosity, high constant
-curiosity, an average-coefficient control, and temporary boosts triggered by
-either known changes or observed failures. It includes stationary controls,
-paired training seeds, baseline competence checks, and held-out evaluations.
+The current experiment compares zero curiosity, constant curiosity, and temporary
+boosts triggered by known changes or observed failures. It includes stationary
+controls, paired training seeds, baseline competence checks, and held-out
+evaluations. High constant and average-coefficient controls remain available
+through the configurable matrix runner.
 
 ## Run the prepared experiment
 
-The recommended follow-up to the completed all-zero v3 experiment is the
-[development-gated recovery protocol](docs/recovery_protocol.md):
+The recommended follow-up to v4's final-success ceiling is the
+[v5 tool-swap protocol](docs/shift_protocol.md):
 
 ```powershell
-python run_novelgym_recovery.py --prepare-only
-python run_novelgym_recovery.py --estimate-only
-python run_novelgym_recovery.py
+python run_novelgym_shift.py --prepare-only
+python run_novelgym_shift.py --estimate-only
+python run_novelgym_shift.py
 ```
 
-This uses varied baseline demonstrations, observable action/progress diagnostics,
-a two-seed short-task learning gate, inventory/selection novelty, and a detector
-that rearms after a stable baseline. The new root is
-`runs/nonstationary/recovery_12h/`. The historical commands and artifacts below
-retain the previous experiment.
+This includes zero curiosity, constant curiosity, an oracle-timed boost, and a
+failure-detected boost. Harvesting requires the axe before the switch and the
+pickaxe afterward. Every action costs 0.01 reward, so extra recovery actions
+remain measurable when all agents eventually finish. It measures early failures
+and return recovery, and stops before
+changed-rule learning if a development probe shows no meaningful shock.
+The fresh root is `runs/nonstationary/shift_12h/`; preparation checks learnability
+and calibrates the workload on your GPU before freezing a 12-hour plan.
+
+The completed [v4 recovery study](docs/recovery_protocol.md) remains available
+through `run_novelgym_recovery.py`. Its final success was 100% for all tested
+methods; every method had curiosity, and the old and new rules admitted a shared
+axe-equipped solution. It did not establish whether curiosity was necessary.
 
 ## Historical v3 commands
 
@@ -80,6 +89,7 @@ official AdaExploreBench evaluation through `run_adaexplore.py`.
 ```text
 run_novelgym_12h.py          prepare, validate, freeze, and execute the bounded study
 run_novelgym_recovery.py     v4 development-gated study with more adaptation rounds
+run_novelgym_shift.py        v5 tool swap, zero curiosity, and early recovery measures
 run_novelgym_pilot.py        short-task learning gate with paired development probes
 run_novelgym_diagnose.py     exact action-catalog and shared-rollout novelty diagnostics
 run_novelgym.py              configurable non-stationary experiment matrix

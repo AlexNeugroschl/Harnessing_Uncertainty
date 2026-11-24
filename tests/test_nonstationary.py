@@ -219,6 +219,9 @@ def test_adaptation_conclusions_require_measured_pre_switch_competence():
     assert not result["adaptation_interpretable"]
     assert result["competence_status"] == "insufficient pre-switch success"
     probes[0]["per_task"] = [{"won": True}, {"won": True}]
+    # Competence alone cannot establish adaptation without a measured shock.
+    assert not summarize(rows, probes, nc)["adaptation_interpretable"]
+    probes.append({"iteration": 2, "regime": "inspection", "all": 0.})
     assert summarize(rows, probes, nc)["adaptation_interpretable"]
 
 
@@ -419,5 +422,7 @@ def test_matrix_executes_training_evaluation_and_reports_with_scripted_policy(tm
     stats = json.loads((out / "curiosity_statistics.json").read_text())
     assert stats["switch"]["delta"] == 0 and stats["switch_minus_stationary_effect"]["delta"] == 0
     summaries = json.loads((out / "switch/adaptation_summary.json").read_text())
-    assert all(s["adaptation_interpretable"] for s in summaries)
+    # This feedback-reactive scripted policy succeeds before learning under both
+    # rules. It exercises the system but supplies no evidence about adaptation.
+    assert all(not s["adaptation_interpretable"] and s["recovery_updates"] == 0 for s in summaries)
     assert (out / "stationary/adaptation_curves.png").exists()

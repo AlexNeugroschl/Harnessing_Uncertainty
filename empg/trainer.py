@@ -58,6 +58,24 @@ def collapse_update_rows(indices, response_keys, advantages):
     return np.asarray(representatives), multiplicities
 
 
+def collapse_signed_update_rows(indices, response_keys, advantages):
+    """Combine identical responses within one minibatch and advantage sign.
+
+    For fixed log-probabilities, PPO clipping and dual clipping are positively
+    homogeneous in the advantage. Within each sign, count * mean(advantage)
+    therefore preserves the surrogate and gradient. KL/entropy retain their
+    original multiplicities. Opposite signs and original optimizer minibatches
+    must remain separate; the zero class is kept explicitly as well.
+    """
+    rows, counts = collapse_update_rows(indices, response_keys, np.sign(advantages))
+    representatives = {(response_keys[i], float(np.sign(advantages[i]))): i for i in rows}
+    totals = dict.fromkeys(rows, 0.)
+    for i in indices:
+        totals[representatives[(response_keys[i], float(np.sign(advantages[i])))]] += float(advantages[i])
+    means = {i: totals[i] / counts[i] for i in rows}
+    return rows, counts, means
+
+
 # Exploration metrics always use the non-privileged key, so every arm is measured
 # the same way whatever key its curiosity bonus uses. Envs without state keys
 # fall back to the observation text.
@@ -139,9 +157,12 @@ def update(policy: LLMPolicy, opt, trajs: list[Trajectory], cfg: Config,
             # Keep random minibatch membership and token-mean weighting, while
             # reducing padding inside its gradient-accumulation microbatches.
             mb = np.array(sorted(mb, key=lambda i: lengths[i]))
-            counts = None
+            counts, mean_advantages = None, None
             if cfg.policy.deduplicate_responses:
-                mb, counts = collapse_update_rows(mb, response_keys, adv)
+                if cfg.policy.deduplicate_advantage_sign:
+                    mb, counts, mean_advantages = collapse_signed_update_rows(mb, response_keys, adv)
+                else:
+                    mb, counts = collapse_update_rows(mb, response_keys, adv)
             gradient_rows += len(mb)
             opt.zero_grad(set_to_none=True)
             for idx in token_microbatches(mb, lengths, mb_size, policy.cfg.micro_batch_tokens):
@@ -150,7 +171,8 @@ def update(policy: LLMPolicy, opt, trajs: list[Trajectory], cfg: Config,
                 T = logp.shape[1]
                 old = _right_aligned([old_logp[i] for i in idx], T, dev)
                 ref = _right_aligned([ref_logp[i] for i in idx], T, dev) if ref_logp else None
-                a = torch.tensor(adv[idx], dtype=torch.float32, device=dev)[:, None].expand(-1, T)
+                values = [mean_advantages[i] for i in idx] if mean_advantages is not None else adv[idx]
+                a = torch.tensor(values, dtype=torch.float32, device=dev)[:, None].expand(-1, T)
                 weights = (mask.float() * torch.tensor([counts[i] for i in idx], device=dev)[:, None]
                            if counts is not None else mask)
                 loss, st = policy_loss(logp, old, ref, a, weights, tc.clip_low, tc.clip_high,
@@ -346,10 +368,14 @@ def train(cfg: Config, log=print) -> LLMPolicy:
             log(f"  scoring and updating batch {it}/{tc.iterations}")
             multiplier = controller.multiplier(it, nc)
             stats = update(policy, opt, trajs, cfg, rng, iteration=it, curiosity_multiplier=multiplier)
-            controller.observe(it, stats.get("action_failure_rate"))
+            failure_feedback = stats.get("action_failure_rate")
+            if cur.failure_signal == "episode":
+                failure_feedback = stats["episodes_with_failure"] / stats["episodes"]
+            controller.observe(it, failure_feedback)
             stats["curiosity_detector_triggered"] = controller.triggered
             if cur.boost == "observed_failure":
-                stats.update(curiosity_detector_armed=controller.armed, failure_ema=controller.ema)
+                stats.update(curiosity_detector_armed=controller.armed, failure_ema=controller.ema,
+                             detector_failure_rate=failure_feedback)
             if trace_file:
                 indices = np.linspace(0, len(trajs) - 1, min(tc.trace_episodes, len(trajs)), dtype=int)
                 trace_file.write(json.dumps({"iteration": it, "episodes": [behavior_trace(trajs[i]) for i in indices]}) + "\n")
@@ -371,6 +397,8 @@ def train(cfg: Config, log=print) -> LLMPolicy:
                 stats["probe_seconds_total"] = probes.seconds if probes else 0.
             mf.write(json.dumps(stats) + "\n")
             mf.flush()
+            if probes:
+                probes.require_shift()
             lf.write(json.dumps({"iteration": it, "cap": cfg.policy.max_new_tokens,
                                  **response_lengths(trajs)}) + "\n")
             lf.flush()

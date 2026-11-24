@@ -39,6 +39,7 @@ class CuriosityConfig:
     boost_factor: float = 3.0
     boost_updates: int = 4
     failure_threshold: float = 0.15  # increase over prior EMA, not absolute failure rate
+    failure_signal: str = "action"  # action fraction | fraction of episodes with at least one failed operation
     failure_ema: float = 0.2
     detector_warmup: int = 2
     detector_rearm: str = "legacy"  # legacy | stable: one event until a new stable failure baseline
@@ -57,6 +58,8 @@ class CuriosityConfig:
             raise ValueError("curiosity boost_updates/detector_warmup must be positive integers")
         if not 0 < self.failure_ema <= 1 or not 0 < self.failure_threshold <= 1:
             raise ValueError("invalid curiosity failure detector parameters")
+        if self.failure_signal not in ("action", "episode"):
+            raise ValueError("curiosity failure_signal must be action or episode")
         if (self.detector_rearm not in ("legacy", "stable")
                 or not isinstance(self.rearm_updates, int) or isinstance(self.rearm_updates, bool)
                 or self.rearm_updates < 1 or not 0 < self.rearm_tolerance <= 1
