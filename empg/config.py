@@ -118,7 +118,8 @@ def _optional_defaults(data: dict) -> dict:
                    "checkpoint_min_tokens": 0,
                    "score_batch_size": 0, "micro_batch_tokens": 0, "cuda_memory_fraction": 0.0,
                    "head_backend": "checkpoint", "head_checkpointing": True, "deduplicate_responses": False,
-                   "independent_sampling_seeds": False, "deduplicate_advantage_sign": False},
+                   "independent_sampling_seeds": False, "deduplicate_advantage_sign": False,
+                   "stable_sampling": False, "vllm_batch_invariant": False},
         "eval": {"temperature": None, "sampling_seed": None, "trace_tasks": 2, "trace_steps": 16},
         "advantage": {"entropy_eps": 1e-6, "scale_eps": 0.0},
     }.items():

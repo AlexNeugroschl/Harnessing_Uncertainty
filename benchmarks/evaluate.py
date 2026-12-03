@@ -71,6 +71,10 @@ def evaluation_protocol(cfg: Config, regime=None) -> dict:
         protocol["max_prompt_tokens"] = cfg.policy.max_prompt_tokens
     if cfg.policy.independent_sampling_seeds:
         protocol["independent_sampling_seeds"] = True
+    if cfg.policy.stable_sampling:
+        protocol["request_seed_scheme"] = "episode_occurrence_turn_v1"
+    if cfg.policy.vllm_batch_invariant:
+        protocol["batch_invariant"] = True
     if cfg.env.get("memory", False):
         protocol["memory"] = True
     if cfg.policy.dtype != "bfloat16":

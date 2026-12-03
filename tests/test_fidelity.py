@@ -99,7 +99,7 @@ def test_new_options_do_not_invalidate_disabled_legacy_configurations():
                                       "reward_source", "environment_reward_scale", "initial_adapter", "initial_adapter_sha256", "trace_episodes"],
                           "policy": ["prefer_cached_model", "amp", "vllm_max_num_seqs", "max_prompt_tokens",
                                      "score_batch_size", "micro_batch_tokens", "cuda_memory_fraction",
-                                     "head_backend", "head_checkpointing", "checkpoint_min_tokens", "deduplicate_responses", "deduplicate_advantage_sign", "independent_sampling_seeds"],
+                                     "head_backend", "head_checkpointing", "checkpoint_min_tokens", "deduplicate_responses", "deduplicate_advantage_sign", "independent_sampling_seeds", "stable_sampling", "vllm_batch_invariant"],
                           "eval": ["temperature", "sampling_seed", "trace_tasks", "trace_steps"],
                           "advantage": ["entropy_eps", "scale_eps"]}.items():
         for key in keys:

@@ -219,3 +219,31 @@ def test_adapter_save_is_complete_without_a_hub_config_probe(policy, tmp_path, m
     assert set(actual) == set(expected)
     for key in expected:
         torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize('mode', ['uncertain', 'uncertain_matched', 'uncertain_shuffled'])
+def test_confidence_control_update_logs_budgets_without_consuming_optimizer_rng(policy, mode):
+    from copy import deepcopy
+    from empg.curiosity import CuriosityConfig
+    pol, original = policy
+    cfg = deepcopy(original)
+    cfg.advantage.method = 'empg'
+    cfg.advantage.curiosity = CuriosityConfig(weight=.02, key='obs', bonus='first_visit', modulate=mode)
+    cfg.train.shuffle = False
+    cfg.train.mini_batches = 2
+    cfg.train.reward_mode = 'trajectory'
+    torch.manual_seed(71)
+    trajs = run_episodes(pol, FakeBench(), ['open the door']*4, [0, 0, 1, 1], max_steps=3)
+    for t in trajs:
+        for i, step in enumerate(t.steps):
+            step.state_keys['obs'] = f'new_state_{i}'
+    trajs[0].reward, trajs[1].reward, trajs[0].won = 10., 0., True
+    rng = np.random.default_rng(29)
+    before = deepcopy(rng.bit_generator.state)
+    stats = update(pol, torch.optim.AdamW(pol.parameters(), lr=1e-3), trajs, cfg, rng, iteration=5)
+    assert rng.bit_generator.state == before
+    np.testing.assert_allclose(stats['curiosity_budget_by_trajectory'],
+                               stats['uncertainty_counterfactual_budget_by_trajectory'], rtol=1e-12, atol=1e-12)
+    assert stats['failure_entropy_coverage'] == 0
+    assert stats['entropy_failed_actions'] is None
+    assert all(np.isfinite(stats[key]) for key in ['pg_loss', 'grad_norm', 'adv_std', 'intrinsic_effective_abs'])

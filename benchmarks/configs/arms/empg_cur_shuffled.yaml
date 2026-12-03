@@ -1,0 +1,15 @@
+# Same within-trajectory bonus values/budget, randomized among novel steps.
+inherit: ../base.yaml
+name: empg_cur_shuffled
+advantage:
+  method: empg
+  use_g: true
+  use_f: true
+  zeta: 0.05
+  curiosity:
+    weight: 0.02
+    key: parsed
+    scope: episodic
+    bonus: first_visit
+    mode: step
+    modulate: uncertain_shuffled

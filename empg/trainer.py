@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import replace
 import json
 import random
 import time
@@ -134,10 +135,12 @@ def update(policy: LLMPolicy, opt, trajs: list[Trajectory], cfg: Config,
     cur = cfg.advantage.curiosity
     intrinsic = None
     if cur.weight != 0:
+        options = ({'rng': np.random.default_rng(np.random.SeedSequence([cfg.seed, iteration, 4711]))}
+                   if cur.modulate == 'uncertain_shuffled' else {})
         intrinsic = intrinsic_rewards(
             [tr.key_seq(cur.key) for tr in trajs], groups, won, cur, iteration,
             tc.iterations, h_norm=normalize_entropy(step_h, cfg.advantage.entropy_eps),
-            multiplier=curiosity_multiplier)
+            multiplier=curiosity_multiplier, **options)
     adv = compute_advantages([tr.reward for tr in trajs], groups, step_traj, step_h,
                              cfg.advantage, intrinsic=intrinsic, step_rewards=step_rewards)
 
@@ -206,7 +209,28 @@ def update(policy: LLMPolicy, opt, trajs: list[Trajectory], cfg: Config,
                                  cfg.advantage, step_rewards=step_rewards)
     effective_intrinsic = adv - base_adv
     share = float(np.abs(effective_intrinsic).mean() / max(np.abs(adv).mean(), 1e-8))
+    uncertainty_stats = {}
+    if intrinsic is not None and cur.modulate in ('uncertain', 'uncertain_matched', 'uncertain_shuffled'):
+        normalized_h = normalize_entropy(step_h, cfg.advantage.entropy_eps)
+        raw_cur = replace(cur, weight=1., modulate='none', schedule='constant')
+        novelty = intrinsic_rewards([tr.key_seq(cur.key) for tr in trajs], groups, won, raw_cur)
+        coefficient = cur.weight*schedule_multiplier(cur, iteration, tc.iterations)*curiosity_multiplier
+        target = np.bincount(step_traj, weights=coefficient*novelty*normalized_h, minlength=len(trajs))
+        actual = np.bincount(step_traj, weights=intrinsic, minlength=len(trajs))
+        if not np.allclose(target, actual, atol=1e-12, rtol=1e-12):
+            raise RuntimeError('Uncertainty control changed its per-trajectory counterfactual curiosity budget')
+        known = np.array(['failed' in s.diagnostics for s in steps])
+        failed = np.array([bool(s.diagnostics.get('failed')) for s in steps])
+        uncertainty_stats = {
+            'curiosity_budget_by_trajectory': actual.tolist(),
+            'uncertainty_counterfactual_budget_by_trajectory': target.tolist(),
+            'uncertainty_gate_over_novelty': float(np.dot(novelty, normalized_h)/max(novelty.sum(), 1e-12)),
+            'entropy_failed_actions': float(H[known & failed].mean()) if np.any(known & failed) else None,
+            'entropy_nonfailed_actions': float(H[known & ~failed].mean()) if np.any(known & ~failed) else None,
+            'failure_entropy_coverage': float(known.mean()),
+        }
     return {
+        **uncertainty_stats,
         **behavior_metrics(trajs),
         "episodes": len(trajs),
         "env_return_sum": sum(tr.env_return for tr in trajs),
@@ -359,11 +383,14 @@ def train(cfg: Config, log=print) -> LLMPolicy:
             rollout_times = {}
             log(f"[{cfg.name} s{cfg.seed}] batch {it}/{tc.iterations}: "
                 f"{tc.games_per_iter} games, {len(tasks)} trajectories")
-            trajs = run_episodes(policy, bench, tasks, groups, tc.max_steps,
-                                 tc.success_reward, tc.invalid_penalty, timings=rollout_times,
-                                 reward_source=tc.reward_source, environment_reward_scale=tc.environment_reward_scale,
-                                 progress=lambda turn, active: log(
-                                     f"  rollout turn {turn}/{tc.max_steps}, {active} active"))
+            sampling = (policy.sampling(int(np.random.SeedSequence([cfg.seed, it, 7]).generate_state(1)[0]))
+                        if cfg.policy.stable_sampling else nullcontext())
+            with sampling:
+                trajs = run_episodes(policy, bench, tasks, groups, tc.max_steps,
+                                     tc.success_reward, tc.invalid_penalty, timings=rollout_times,
+                                     reward_source=tc.reward_source, environment_reward_scale=tc.environment_reward_scale,
+                                     progress=lambda turn, active: log(
+                                         f"  rollout turn {turn}/{tc.max_steps}, {active} active"))
             t1 = time.time()
             log(f"  scoring and updating batch {it}/{tc.iterations}")
             multiplier = controller.multiplier(it, nc)

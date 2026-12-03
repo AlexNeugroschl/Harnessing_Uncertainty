@@ -24,8 +24,10 @@ def execution_fingerprint():
     """Identify the executable training/evaluation path without loading a GPU."""
     root = Path(__file__).resolve().parents[2]
     files = [root / "empg" / name for name in ("policy.py", "scoring.py", "trainer.py", "loss.py", "rollout.py",
-             "curiosity.py", "advantages.py", "diagnostics.py", "envs/novelgym_env.py", "nonstationary.py")]
-    files += [root / "benchmarks" / "adaptation.py", root / "benchmarks" / "nonstationary" / "evidence.py"]
+             "curiosity.py", "confidence_curiosity.py", "advantages.py", "diagnostics.py", "prompts.py",
+             "envs/base.py", "envs/alfworld_env.py", "envs/novelgym_env.py", "nonstationary.py")]
+    files += [root / "benchmarks" / "adaptation.py", root / "benchmarks" / "evaluate.py",
+              root / "empg" / "config.py", root / "benchmarks" / "nonstationary" / "evidence.py"]
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.read_bytes())

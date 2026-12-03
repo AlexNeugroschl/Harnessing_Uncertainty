@@ -180,6 +180,9 @@ class ALFWorldEnv:
         obs, scores, dones, infos = self.env.step([action])
         self.parsed.update(action, obs[0])
         info = self._info(infos)
+        # Observable feedback only; no oracle facts or optimal-action labels.
+        info['diagnostics'] = {'failed': obs[0].strip().startswith('Nothing happens'),
+                               'failure_signal_source': 'public_nothing_happens_feedback'}
         return obs[0], float(scores[0]), bool(dones[0]) or info["won"], info
 
     def close(self):

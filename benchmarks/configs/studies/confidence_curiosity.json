@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "status": "learning_runner_implemented_pending_native_preparation",
+  "learning_entrypoint": "python run_confidence_study.py",
+  "learning_protocol": "docs/confidence_study.md",
+  "question": "Does assigning state-novelty motivation to relatively uncertain decisions improve long-horizon learning beyond EMPG and comparable curiosity budgets?",
+  "primary_environment": {
+    "benchmark": "alfworld",
+    "stationarity": "fixed rules during training",
+    "reason": "Tests the general uncertainty/exploration hypothesis on an existing long-horizon benchmark used by EMPG.",
+    "selection_split": "valid_seen",
+    "confirmation_split": "valid_unseen",
+    "readiness": "Installed and cached; a five-arm, single-update GPU mechanism check is queued. A learnability and native GPU-cost screen is still required before freezing a multi-seed efficacy experiment."
+  },
+  "robustness_environment": {
+    "benchmark": "novelgym",
+    "stationarity": "old-to-new tool-rule change",
+    "reason": "Tests robustness to confidently wrong actions; policy entropy must not be assumed to detect environmental change.",
+    "readiness": "Use only after the duration/temperature diagnostic establishes an interpretable training budget."
+  },
+  "method": {
+    "backbone": "EMPG with its positive future-clarity bonus and current-step gradient scaling retained",
+    "extra_term": "eta * normalized_current_step_entropy * first_visit_novelty_of_next_observed_state",
+    "normalization": "Center the complete modulated advantage as in EMPG; entropy is a relative proxy, not a calibrated error probability.",
+    "available_arm": "empg_cur_uncertain",
+    "constant_arm": "empg_cur_constant"
+  },
+  "required_controls": [
+    "GRPO",
+    "EMPG without added state curiosity",
+    "EMPG with constant-coefficient state curiosity",
+    "EMPG with uncertainty-gated state curiosity",
+    "Per-trajectory matched-curiosity-budget control; integrated and tested",
+    "Within-trajectory shuffled first-visit bonuses; integrated and tested alignment ablation"
+  ],
+  "integrity_requirements": [
+    "Choose the learnability budget using development-only data before confirmation.",
+    "Use identical initial states, task streams, optimizer budgets and temperature panels across methods.",
+    "Keep uncertainty gating distinct from reversing EMPG's clarity-bonus sign.",
+    "Log raw entropy, action failures, first correct tool use, raw novelty and effective centered curiosity contribution.",
+    "Matched/shuffled helpers preserve counterfactual per-trajectory curiosity totals on the same rollout, not realized totals across different learned policies.",
+    "Test confidently wrong decisions explicitly; do not silently add privileged regime labels or oracle change times."
+  ]
+}

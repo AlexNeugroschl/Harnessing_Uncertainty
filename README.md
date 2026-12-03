@@ -6,16 +6,177 @@ crafting suite backed by the pinned NovelGridWorldsV2 engine. Tasks require
 multi-stage plans; tool, recipe, resource, or reward rules can change during
 training. These are custom experiments, not published NovelGym benchmark scores.
 
-The current experiment compares zero curiosity, constant curiosity, and temporary
-boosts triggered by known changes or observed failures. It includes stationary
-controls, paired training seeds, baseline competence checks, and held-out
-evaluations. High constant and average-coefficient controls remain available
-through the configurable matrix runner.
+The current experiment compares zero curiosity, constant curiosity, a temporary
+boost triggered by observed failures, and a matched total-coefficient control.
+It includes stationary controls, paired training seeds, baseline competence
+checks, and held-out evaluations. Earlier oracle and high-constant diagnostics
+remain available through the historical runners.
 
 ## Run the prepared experiment
 
-The recommended follow-up to v4's final-success ceiling is the
-[v5 tool-swap protocol](docs/shift_protocol.md):
+For the new **approximately twelve-hour confidence-curiosity learning study**, run:
+
+```powershell
+python run_confidence_study.py
+```
+
+It waits for the already queued mechanism check, measures the native ALFWorld
+workload, and freezes a common training budget for four methods and three seeds.
+It saves complete optimizer/RNG checkpoints and resumes with the same command.
+The cumulative twelve-hour cap includes preparation; prerequisite waiting is
+outside that clock. See [the study protocol](docs/confidence_study.md) for the
+comparison, qualification gates, reporting and timing limitations.
+
+The previous **v6 shared-checkpoint study** remains available:
+
+```powershell
+python run_novelgym_fork.py --prepare-only
+python run_novelgym_fork.py --estimate-only
+python run_novelgym_fork.py
+```
+
+The local prepared plan has 21 branches, three fixed seeds and eight post-change
+rounds per branch. Its conservative forecast is 11.4 hours, with a 12.5-hour hard
+cap to retain timing headroom. It has passed full-state replay, development shock
+qualification and maximum-context/token-budget memory checks. The final code
+suite passed 651 tests; its CUDA-specific check was also verified separately.
+The completed study is stored in that directory. Its timing measurements were
+collected on battery power; the AC run completed faster than the forecast.
+
+## Duration and sampling-temperature diagnostic
+
+```powershell
+python run_adaptation_diagnostic.py
+python run_adaptation_diagnostic.py --report-only
+python -m benchmarks.nonstationary.adaptation_analysis
+```
+
+The follow-up restores the same baseline-only full states for seeds 10, 11 and
+12 and trains the no-curiosity control for 32 post-change rounds. All training
+settings match the completed study. The first eight rounds must reproduce its
+trajectories, losses, final weights and Adam state exactly. Training remains at
+temperature 1.0, as required by the current on-policy scorer.
+
+At rounds 0, 8, 16, 24 and 32, identical weights are evaluated on fixed train and
+development panels at temperatures 0.4 and 1.0, with two sampling streams. Final
+test tasks are excluded. Evaluation restores the full training/RNG state between
+cells. Full states are committed every two rounds; probe checkpoints and the
+latest commit are retained to bound storage and allow resumption. Windows launch
+requires AC power; `--plan-only` works on battery. Results are written under
+`runs/nonstationary/adaptation_diagnostic/`. The six-hour limit is a safety cap.
+
+This diagnostic separates training duration, sampling temperature and layout
+generalization. It does not establish a curiosity benefit. Paired effects are
+reported only for the complete fixed seed cohort.
+
+The subsequent [confidence-curiosity plan](benchmarks/configs/studies/confidence_curiosity.json)
+uses stationary ALFWorld as the primary mechanism test and tool-rule changes as
+a separate robustness test. `empg_cur_uncertain` adds current-step entropy-gated
+novelty while retaining EMPG's positive future-clarity bonus; `empg_cur_constant`
+provides the constant-coefficient comparison. Counterfactual matched-budget and
+shuffled-bonus controls are also integrated and unit-tested. These controls
+preserve each trajectory's raw curiosity budget on the same rollout. Entropy is
+a relative uncertainty proxy, not a calibrated probability of making an error.
+
+```powershell
+python run_research_followup.py
+```
+
+The coordinator waits for all three diagnostic seeds, verifies their saved
+artifacts, generates the duration/temperature analysis, then runs a five-arm GPU
+mechanism check on stationary ALFWorld. Each arm starts with identical weights
+and the same first rollout batch and takes two optimizer steps. This checks
+bonus allocation, reproducibility and GPU execution; it cannot establish a
+learning benefit. The learning budget for a multi-seed comparison remains to be
+selected using development data. The mechanism check can also be launched with
+`python run_confidence_smoke.py` after the diagnostic has finished.
+
+## Shared-checkpoint study protocol
+
+Preparation runs fresh-engine replay checks, trains one common old-rule prefix
+per seed, verifies competence and an actual rule-change shock, and replays a
+complete restored PPO update. Maximum-context memory checks and native timings
+must pass before the fixed overnight plan is written. Preparation runs separately
+from the twelve-hour experiment clock. It does not evaluate final tasks.
+
+The shared baseline warmup is checked after 2, 4, 6, and 8 rounds and stops only
+when old-rule success and return both meet their predeclared floors. It uses
+zero curiosity and no changed-rule training. Failure at the cap stops preparation;
+the threshold and seed cohort are preserved. The actual prefix length is frozen
+for each seed and its detector uses that complete baseline history.
+
+The study uses three fixed primary seeds (10, 11, 12). For each seed, all branches
+start with identical weights, Adam moments, data/RNG streams, and observed failure
+history. Changed-rule branches compare zero curiosity, constant 0.02 curiosity,
+a single detected 0.04 boost for two updates, and a constant coefficient matched
+to the detector's actual summed coefficient exposure. Matching coefficients does
+not match realized intrinsic rewards, which depend on each policy's trajectories.
+No-change branches retain the old rules and compare zero, constant, and detected
+curiosity. These 21 branches replace the oracle diagnostic with a third fixed
+seed and a dose control. There are no score-dependent reserve replications.
+
+Each post-fork round uses eight training episodes (two groups of four) and exactly
+two AdamW steps. The common baseline warmup uses sixteen episodes and four steps.
+The smaller round reduces actual scoring/backward work; changing the mini-batch
+count alone would still process the same data in one epoch. Sampling
+streams follow episode identity and turn, with deterministic inference kernels
+and deterministic training operations. Every worker must reproduce its seed's
+baseline panel before learning. The detector can issue one complete boost window;
+late or repeated triggers cannot silently increase exposure. The dose control
+is assigned using only its donor's completed training coefficient trace.
+
+All branches share the fixed 0.665 return target (canonical optimal return 0.67).
+Recovery requires two consecutive observed crossings; a missing crossing is
+right-censored. Reports include common-target shortfall, early failures/returns,
+final return/success, retention, detector behavior, and paired seed/task effects.
+The primary contrast is detected versus dose-matched curiosity on the
+common-target shortfall area; lower is better. Detected versus constant/zero
+curiosity and final return are secondary contrasts. Success, retention, and
+stationary false alarms help interpret those effects. All contrasts are reported,
+including failed or inconclusive results.
+Old-rule competence must also satisfy a return floor before branching. The
+experiment measures the effect of curiosity **after** the fork, rather than the
+effect of different pre-change training histories.
+
+Suite v6 uses fresh train layouts from 300,000, development layouts from
+2,600,000, and final layouts from 6,000,000. Repeated development evaluations use
+eight tasks and two independent sampling streams. Final evaluations use 32 tasks
+and two streams; repeats are averaged within tasks, never counted as extra
+training seeds. Eight or more post-fork rounds are required, with the largest
+common budget fitted from actual GPU measurements. Preparation fails if the
+complete fixed cohort does not fit. Three seeds still give exploratory evidence.
+
+Files live in `runs/nonstationary/fork_12h/`: `experiment.json` records the
+definition, `prefixes/` stores content-verified full training states, `plan.json`
+freezes the workload and preparation evidence, `branches/` holds results, and
+`results/` contains comparisons and curves. Completed branches resume only when
+all artifact hashes match; an interrupted branch restarts from its common fork.
+Use a fresh `--root` when changing the protocol. `--report-only` rebuilds reports.
+Qualified baseline-only checkpoints can be reused with `--prefix-source PATH`.
+This requires the identical baseline configuration and initializer and preserves
+the original producer definition and full state provenance. Both development
+panels are replayed before import. A source snapshot that reconstructs the
+qualified producer's code can also reuse qualification when all numerical code,
+numerical protocol parameters, configuration and runtime match; the wall-clock
+allowance may differ. Planner changes alone do
+not invalidate numerical evidence. Every real branch still replays its baseline
+before learning. Changed
+rule training and final outcomes are never imported into a starting checkpoint.
+Baseline inference replay evidence can be reused when the baseline configuration
+and core execution hash match, with its original producer recorded. Full training
+replay, diverse-row timing, and memory evidence can be reused only with the
+stricter numerical source verification above; fresh GPU profiling must confirm
+the same hardware, library versions, and execution configuration.
+Probe and final evaluation batch shapes are timed directly on development tasks.
+The planner uses whole-panel timings, including both sampling streams and
+inference session overhead, rather than scaling small-batch episode rates.
+`--reuse-profile PATH` can reuse measured evaluation-shape timings when adjusting
+the wall-clock allowance; it checks the current GPU, libraries, model and execution
+configuration and records the original producer and content hash.
+
+The completed v5 experiment remains available through
+`python run_novelgym_shift.py --report-only`. See its
+[v5 tool-swap protocol](docs/shift_protocol.md). The original commands were:
 
 ```powershell
 python run_novelgym_shift.py --prepare-only

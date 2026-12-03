@@ -19,6 +19,7 @@ UPSTREAM_REVISION = "f5d06d4f5166ca985ca420c809129a79700d904e"
 SUITE_VERSION = 3  # legacy protocol remains available for existing artifacts
 RECOVERY_SUITE_VERSION = 4
 SWAP_SUITE_VERSION = 5
+FORK_SUITE_VERSION = 6
 TOOL_SWAPS = ("tool_swap", "tool_resource_swap")
 NOVELTIES = ("tool", "recipe", "resource", *TOOL_SWAPS)
 PREFIX = "gym_novel_gridworlds2.contrib.polycraft."
@@ -219,11 +220,11 @@ class NovelGymBenchmark:
             raise ValueError("invalid NovelGym depth/task/history/worker count")
         if novelty not in NOVELTIES:
             raise ValueError(f"novelty must be one of {NOVELTIES}")
-        if novelty in TOOL_SWAPS and suite_version != SWAP_SUITE_VERSION:
-            raise ValueError("tool swaps require suite version 5")
+        if novelty in TOOL_SWAPS and suite_version not in (SWAP_SUITE_VERSION, FORK_SUITE_VERSION):
+            raise ValueError("tool swaps require suite version 5 or 6")
         if memory or workers:
             raise ValueError("NovelGym uses compact current-state prompts and serial native stepping; set memory=false, workers=0")
-        if suite_version not in (SUITE_VERSION, RECOVERY_SUITE_VERSION, SWAP_SUITE_VERSION) or upstream_revision != UPSTREAM_REVISION:
+        if suite_version not in (SUITE_VERSION, RECOVERY_SUITE_VERSION, SWAP_SUITE_VERSION, FORK_SUITE_VERSION) or upstream_revision != UPSTREAM_REVISION:
             raise ValueError("unsupported NovelGym suite/upstream version")
         self.depth, self.novelty, self.count = recipe_depth, novelty, tasks_per_split
         if not math.isfinite(action_cost) or not 0 <= action_cost < 1:
@@ -242,6 +243,8 @@ class NovelGymBenchmark:
             offsets = {"train": 100000, "valid_seen": 1500000, "valid_unseen": 4000000}
         elif self.suite_version == SWAP_SUITE_VERSION:
             offsets = {"train": 200000, "valid_seen": 1600000, "valid_unseen": 5000000}
+        elif self.suite_version == FORK_SUITE_VERSION:
+            offsets = {"train": 300000, "valid_seen": 2600000, "valid_unseen": 6000000}
         if split not in offsets:
             raise ValueError("unknown task split")
         return [f"craft:{self.depth}:{offsets[split] + i}" for i in range(self.count)]
@@ -293,7 +296,7 @@ class NovelGymBenchmark:
                 "approach_log faces a log; approach_birch_log faces a birch log. Approaching does not collect anything. "
                 "break_block harvests the resource directly ahead into your inventory. "
                 + ("Initially, craft_planks consumes a harvested log and produces one plank. "
-                   if self.suite_version == SWAP_SUITE_VERSION else
+                   if self.suite_version >= SWAP_SUITE_VERSION else
                    "craft_planks consumes a harvested log and produces one plank. ")
                 + ("select_axe equips the axe; select_pickaxe equips the pickaxe. Only one tool can be selected. "
                    "Initially harvesting requires the axe. " if self.novelty in TOOL_SWAPS else

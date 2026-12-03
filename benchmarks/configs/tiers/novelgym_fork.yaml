@@ -1,0 +1,26 @@
+inherit: novelgym_cost_12h.yaml
+out_dir: runs/nonstationary/fork_12h
+env:
+  suite_version: 6
+policy:
+  stable_sampling: true
+  vllm_batch_invariant: true
+  deduplicate_advantage_sign: true
+train:
+  mini_batch_size: 0
+  mini_batches: 4
+  ppo_epochs: 1
+  save_every: 0
+advantage:
+  curiosity:
+    weight: 0.02
+    boost_factor: 2.0
+    boost_updates: 2
+nonstationary:
+  probe_tasks: 8
+eval:
+  sampling_seed: 1009
+  selection_seed: 1009
+  max_tasks: 32
+  trace_tasks: 32
+  trace_steps: 74

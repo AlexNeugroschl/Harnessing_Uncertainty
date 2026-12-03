@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections import Counter
+from contextlib import nullcontext
 import time
 from typing import Callable
 
@@ -67,6 +69,11 @@ def run_episodes(policy, bench: Benchmark, tasks: list[str], groups: list[int],
         raise ValueError("invalid reward_source/environment_reward_scale")
     batch = bench.episode_batch(tasks) if hasattr(bench, "episode_batch") else SerialBatch(bench, tasks)
     trajs = [Trajectory(task=t, group=g) for t, g in zip(tasks, groups)]
+    occurrences = Counter()
+    identities = []
+    for task in tasks:
+        identities.append((task, occurrences[task]))
+        occurrences[task] += 1
     times = {"t_env_reset": 0.0, "t_generate": 0.0, "t_env_step": 0.0}
     parser = getattr(bench, "parse_action", parse_action)
     try:
@@ -85,7 +92,10 @@ def run_episodes(policy, bench: Benchmark, tasks: list[str], groups: list[int],
                 prompts = [bench.prompt(infos[i]["task"], obs[i], infos[i]["admissible"], history[i])
                            for i in active]
                 start = time.perf_counter()
-                p_ids, r_ids, texts = policy.generate(prompts, greedy=greedy)
+                context = (policy.request_context([identities[i] for i in active], turn)
+                           if getattr(getattr(policy, "cfg", None), "stable_sampling", False) else nullcontext())
+                with context:
+                    p_ids, r_ids, texts = policy.generate(prompts, greedy=greedy)
                 times["t_generate"] += time.perf_counter() - start
                 if any(len(rows) != len(active) for rows in (p_ids, r_ids, texts)):
                     raise ValueError("generation must return one response per active episode")

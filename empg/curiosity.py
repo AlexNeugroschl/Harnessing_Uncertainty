@@ -33,7 +33,7 @@ class CuriosityConfig:
     schedule: str = "constant"   # constant | linear | exp
     decay_iters: int = 0         # linear: iterations to reach 0 (0 = whole run); exp: half-life (0 = whole run)
     gate: str = "none"           # none | no_success_signal (only groups whose rollouts all share one outcome)
-    modulate: str = "none"       # none | confident (x (1 - H_norm_t)) | uncertain (x H_norm_t)
+    modulate: str = "none"       # none | confident | uncertain | uncertain_matched | uncertain_shuffled
     cap: float = 0.0             # max summed bonus per episode (0 = no cap)
     boost: str = "none"         # none | oracle_window | clock_window | observed_failure
     boost_factor: float = 3.0
@@ -47,6 +47,12 @@ class CuriosityConfig:
     rearm_tolerance: float = 0.05
 
     def validate(self):
+        if self.modulate not in ('none', 'confident', 'uncertain', 'uncertain_matched', 'uncertain_shuffled'):
+            raise ValueError('unknown curiosity confidence modulation')
+        if self.modulate in ('uncertain_matched', 'uncertain_shuffled') and self.mode != 'step':
+            raise ValueError('counterfactual uncertainty controls require step-mode curiosity')
+        if self.modulate == 'uncertain_shuffled' and (self.bonus != 'first_visit' or self.cap != 0):
+            raise ValueError('shuffled uncertainty control requires uncapped first-visit novelty')
         if self.boost not in ("none", "oracle_window", "clock_window", "observed_failure"):
             raise ValueError("unknown curiosity boost")
         if not np.isfinite(self.weight) or self.weight < 0:
@@ -191,7 +197,7 @@ def no_success_signal(groups, won) -> np.ndarray:
 
 
 def intrinsic_rewards(seqs, groups, won, cfg: CuriosityConfig, iteration: int = 1,
-                      total_iters: int = 1, h_norm=None, multiplier: float = 1.0) -> np.ndarray:
+                      total_iters: int = 1, h_norm=None, multiplier: float = 1.0, rng=None) -> np.ndarray:
     """Weighted per-step curiosity term eta_k * c_t, flat over the batch."""
     if cfg.scope == "episodic":
         counts = episodic_counts(seqs)
@@ -211,8 +217,15 @@ def intrinsic_rewards(seqs, groups, won, cfg: CuriosityConfig, iteration: int = 
     if cfg.modulate != "none":
         if h_norm is None:
             raise ValueError("modulate needs h_norm")
-        h = np.asarray(h_norm, dtype=np.float64)
-        c = c * ((1.0 - h) if cfg.modulate == "confident" else h)
+        if cfg.modulate == 'confident':
+            c = c*(1.0-np.asarray(h_norm, dtype=np.float64))
+        else:
+            from empg.confidence_curiosity import gate_novelty
+            modes = {'uncertain': 'uncertain', 'uncertain_matched': 'matched', 'uncertain_shuffled': 'shuffled'}
+            if cfg.modulate not in modes:
+                raise ValueError('unknown curiosity confidence modulation')
+            trajectories = np.repeat(np.arange(len(seqs)), [len(seq)-1 for seq in seqs])
+            c = gate_novelty(c, h_norm, trajectories, modes[cfg.modulate], rng=rng)
     if not np.isfinite(multiplier) or multiplier < 0:
         raise ValueError("curiosity multiplier must be finite and nonnegative")
     return cfg.weight * schedule_multiplier(cfg, iteration, total_iters) * multiplier * c

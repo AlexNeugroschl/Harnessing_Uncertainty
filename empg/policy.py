@@ -64,6 +64,8 @@ class PolicyConfig:
     deduplicate_responses: bool = False  # exact shared scoring / weighted PPO rows; native research preset
     deduplicate_advantage_sign: bool = False  # measured opt-in: PPO is linear within each advantage sign
     independent_sampling_seeds: bool = False  # independent reproducible requests inside explicit sampling streams
+    stable_sampling: bool = False  # episode identity/turn seeds, independent of active-batch compaction
+    vllm_batch_invariant: bool = False  # deterministic inference kernels; qualified by the forked study
     chunked_head: bool = True   # false: dense reference path for equivalence/profiling
     backend: str = "hf"          # generation engine: hf | vllm (scoring/training are always HF)
     merge_lora: bool = True      # hf: merge LoRA into the weights while generating
@@ -166,6 +168,7 @@ class LLMPolicy:
         self._closed = False
         self._sampling_seed = None
         self._sampling_calls = 0
+        self._request_context = None
 
     # ------------------------------------------------------------------ io
     def encode_prompt(self, prompt: str | list[dict]) -> list[int]:
@@ -190,6 +193,26 @@ class LLMPolicy:
                 yield
         finally:
             self._sampling_seed, self._sampling_calls = previous
+
+    @contextmanager
+    def request_context(self, identities, turn):
+        """Stable episode identities survive completion of other episodes."""
+        previous = getattr(self, '_request_context', None)
+        self._request_context = (tuple(identities), turn)
+        try:
+            yield
+        finally:
+            self._request_context = previous
+
+    def request_seeds(self, count):
+        if self._sampling_seed is None or self._request_context is None:
+            raise ValueError("stable sampling requires an explicit sampling stream and episode identities")
+        identities, turn = self._request_context
+        if len(identities) != count or turn < 1:
+            raise ValueError("sampling identities must match the active requests and use a positive turn")
+        return [int.from_bytes(hashlib.blake2b(json.dumps(
+            [self._sampling_seed, identity, turn], separators=(",", ":")).encode(), digest_size=8).digest(),
+            "little") & ((1 << 63) - 1) for identity in identities]
 
     def close(self):
         """Release the inference worker and our temporary adapter directory once."""
@@ -269,10 +292,14 @@ class LLMPolicy:
         if self.cfg.backend == "vllm":
             return self._vllm_generate(prompts, greedy)
         self.model.eval()
+        seeds = self.request_seeds(len(prompts)) if self.cfg.stable_sampling else None
         all_p, all_r, all_t = [], [], []
         pad, eos = self.tokenizer.pad_token_id, self.tokenizer.eos_token_id
-        for s in range(0, len(prompts), self.cfg.gen_batch_size):
-            p_ids = [self.encode_prompt(p) for p in prompts[s:s + self.cfg.gen_batch_size]]
+        batch_size = 1 if seeds is not None else self.cfg.gen_batch_size
+        for s in range(0, len(prompts), batch_size):
+            if seeds is not None:
+                torch.manual_seed(seeds[s])
+            p_ids = [self.encode_prompt(p) for p in prompts[s:s + batch_size]]
             batch = self._left_pad(p_ids, pad)
             out = self.model.generate(
                 **batch, max_new_tokens=self.cfg.max_new_tokens,
@@ -346,6 +373,10 @@ class LLMPolicy:
 
     def _make_llm(self):
         _vllm_env()
+        if self.cfg.vllm_batch_invariant:
+            if os.environ.get("VLLM_BATCH_INVARIANT", "1") != "1":
+                raise ValueError("vllm_batch_invariant conflicts with VLLM_BATCH_INVARIANT")
+            os.environ["VLLM_BATCH_INVARIANT"] = "1"
         from vllm import LLM
         c = self.cfg
         lora = {}
@@ -370,7 +401,11 @@ class LLMPolicy:
         params = SamplingParams(max_tokens=c.max_new_tokens, **sampling,
                                 temperature=0.0 if greedy else c.temperature,
                                 top_p=1.0 if greedy else c.top_p)
-        if self._sampling_seed is not None and c.independent_sampling_seeds:
+        if c.stable_sampling:
+            params = [SamplingParams(max_tokens=c.max_new_tokens, seed=seed,
+                temperature=0.0 if greedy else c.temperature, top_p=1.0 if greedy else c.top_p)
+                for seed in self.request_seeds(len(prompts))]
+        elif self._sampling_seed is not None and c.independent_sampling_seeds:
             # One fixed SamplingParams.seed reused for every request correlates
             # sibling trajectories. Separate request streams preserve the same
             # categorical policy while allowing independent evaluation trials.
