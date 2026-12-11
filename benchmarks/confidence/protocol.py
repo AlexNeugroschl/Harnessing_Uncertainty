@@ -86,8 +86,8 @@ def specs(protocol, updates):
                 yield {'seed': seed, 'arm': arm, 'target': target}
 
 
-def select_workload(protocol, profile, spent_seconds):
-    """Freeze all arms' rounds from timing only, never relative method scores."""
+def workload_forecast(protocol, profile, spent_seconds):
+    """Expose the minimum cost even when preparation did not qualify."""
     protocol.validate()
     rounds = profile['round_seconds']
     rates = profile['evaluation_seconds_per_task']
@@ -107,15 +107,31 @@ def select_workload(protocol, profile, spent_seconds):
                   + jobs*(2*protocol.development_tasks+2*protocol.confirmation_tasks))
     fixed = jobs*2*startup + eval_tasks*task_seconds
     usable = protocol.hours*3600*(1-protocol.completion_reserve)-spent_seconds
+    minimum = spent_seconds+fixed+jobs*protocol.min_updates*round_seconds
+    return {'round_seconds': round_seconds, 'task_seconds': task_seconds, 'startup_seconds': startup,
+            'jobs': jobs, 'evaluation_episodes': eval_tasks, 'fixed_seconds': fixed,
+            'usable_seconds': usable, 'minimum_total_seconds': minimum,
+            'minimum_cap_hours_with_reserve': minimum/(1-protocol.completion_reserve)/3600,
+            'minimum_fits': minimum <= protocol.hours*3600*(1-protocol.completion_reserve)}
+
+
+def select_workload(protocol, profile, spent_seconds):
+    """Freeze all arms' rounds from timing only, never relative method scores."""
+    costs = workload_forecast(protocol, profile, spent_seconds)
+    round_seconds, task_seconds = costs['round_seconds'], costs['task_seconds']
+    jobs, startup = costs['jobs'], costs['startup_seconds']
+    fixed, usable = costs['fixed_seconds'], costs['usable_seconds']
     feasible = [u for u in range(protocol.min_updates, protocol.max_updates+1, 2)
                 if fixed+jobs*u*round_seconds <= usable]
     if not feasible:
         raise RuntimeError('The measured hardware cost cannot fit the minimum balanced study in this budget; '
-                           'no arm or seed was dropped. Increase --hours in a fresh root.')
+                           f"no arm or seed was dropped. Minimum forecast: {costs['minimum_total_seconds']/3600:.1f} hours, "
+                           f"requiring a {costs['minimum_cap_hours_with_reserve']:.1f}-hour cap with reserve. "
+                           'Redesign explicitly in a fresh root; a longer budget does not resolve failed learnability.')
     updates = max(feasible)
     return {'updates': updates, 'checkpoints': checkpoints(updates),
             'round_seconds_with_margin': round_seconds, 'task_seconds_with_margin': task_seconds,
-            'startup_seconds_with_margin': startup, 'evaluation_episodes': eval_tasks,
+            'startup_seconds_with_margin': startup, 'evaluation_episodes': costs['evaluation_episodes'],
             'optimizer_steps_per_arm_seed': 2*updates,
             'training_episodes_per_arm_seed': 8*updates,
             'predicted_remaining_seconds': fixed+jobs*updates*round_seconds,

@@ -117,7 +117,7 @@ def update(policy: LLMPolicy, opt, trajs: list[Trajectory], cfg: Config,
     for s, e in zip(steps, ents):
         s.entropy = e.mean().item()
     ref_logp = None
-    if tc.kl_coef > 0 and policy.use_lora:  # reference = base model (adapter off)
+    if tc.kl_coef > 0 and policy.use_lora:  # base model, or an explicitly frozen initial adapter
         ref_logp, _ = policy.score(P, R, with_entropy=False, reference=True)
     score_seconds = time.perf_counter() - t_score
 

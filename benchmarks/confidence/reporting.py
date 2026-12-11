@@ -21,6 +21,7 @@ def report(root, study, *, plot=True):
     root = Path(root)
     p = Protocol.from_dict(study['protocol'])
     total = study['workload']['updates']
+    episodes_per_round = study['workload'].get('training_episodes_per_round', 8)
     results, missing = {}, []
     for seed in p.seeds:
         base_path = root/'baselines'/f's{seed}.json'
@@ -65,7 +66,7 @@ def report(root, study, *, plot=True):
                 raise ValueError('Missing final temperature/split panel')
             history = json.loads((directory/'metrics.json').read_text())
             if ([r['iteration'] for r in history] != list(range(1, total+1))
-                    or any(r['optimizer_steps'] != 2 or r['episodes'] != 8 for r in history)):
+                    or any(r['optimizer_steps'] != 2 or r['episodes'] != episodes_per_round for r in history)):
                 raise ValueError('Branch training workload changed')
             results[(seed, arm)] = {'seed': seed, 'arm': arm, 'development_curve': points,
                 'development_auc': normalized_auc(points, total),
@@ -83,6 +84,7 @@ def report(root, study, *, plot=True):
     contrasts = [('empg_cur_uncertain', 'empg_cur_matched', 'primary'),
                  ('empg_cur_uncertain', 'empg', 'secondary'),
                  ('empg_cur_constant', 'empg', 'secondary')]
+    contrasts.extend(tuple(c) for c in study.get('additional_contrasts', []))
     for treatment, control, priority in contrasts:
         if not all((s, a) in results for s in p.seeds for a in (treatment, control)):
             continue
@@ -94,6 +96,11 @@ def report(root, study, *, plot=True):
     summary = {'identity': study['identity'], 'complete': not missing,
         'missing': missing, 'workload': study['workload'], 'runs': list(results.values()), 'effects': effects,
         'interpretation': 'Exploratory three-seed study on fixed ALFWorld panels. Seed, not episode, is the training replication unit. AUC is a coarse trapezoidal estimate from three checkpoints. Raw curiosity budgets match counterfactually on identical data; independently learned policies need not realize equal budgets.'}
+    if study.get('initial_weights_sha256'):
+        summary['initialization'] = {'source_identity': study['source']['identity'],
+            'adapter_sha256': study['source']['adapter_sha256'], 'fresh_optimizer': True,
+            'weights_sha256': study['initial_weights_sha256'], 'hardware': study['hardware'],
+            'reference_policy': study.get('reference_policy', 'base_model')}
     write_json(root/'results/summary.json', summary)
     lines = ['# Confidence-conditioned curiosity', '',
         f"Complete branches: {len(results)}/{len(ARMS)*len(p.seeds)}; rounds per branch: {total}.", '',
@@ -119,7 +126,7 @@ def report(root, study, *, plot=True):
                 axis.plot([0, total//2, total],
                     [statistics.mean(r['development_curve'][j][1] for r in rows) for j in range(3)],
                     marker='o', label=arm, color=f'C{i}')
-        axis.set(xlabel='Training round (8 episodes, 2 optimizer steps)', ylabel='Development success', ylim=(-.02, 1.02))
+        axis.set(xlabel=f'Training round ({episodes_per_round} episodes, 2 optimizer steps)', ylabel='Development success', ylim=(-.02, 1.02))
         axis.grid(alpha=.2)
         if axis.get_legend_handles_labels()[0]:
             axis.legend(fontsize=8)

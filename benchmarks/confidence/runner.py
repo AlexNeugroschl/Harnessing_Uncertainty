@@ -15,6 +15,7 @@ import time
 from benchmarks.artifacts import write_json
 from run_benchmarks import ROOT, launch_in_wsl
 from .protocol import ARMS, Protocol, arm_config, code_manifest, digest, select_workload, specs, verify_artifacts
+from .preparation import PreparationRejected, rejection_message, report_preparation
 
 
 def parser():
@@ -147,9 +148,11 @@ def read_canonical(path):
 
 def verify_profile(root, definition_id):
     profile = json.loads((root/'preparation/profile.json').read_text())
-    if profile['identity'] != definition_id or not profile['passed'] or not profile['replay_passed']:
-        raise RuntimeError('Native preparation failed; inspect preparation/profile.json before designing a fresh study')
+    if profile['identity'] != definition_id:
+        raise ValueError('Native preparation belongs to a different definition')
     verify_artifacts(root/'preparation', profile['artifacts'])
+    if not profile['passed'] or not profile['replay_passed']:
+        raise PreparationRejected(rejection_message(profile))
     return profile
 
 
@@ -188,13 +191,28 @@ def wait_for_mechanism(args):
         time.sleep(30)
 
 
-def require_idle_gpu():
-    result = subprocess.run(['nvidia-smi', '--query-compute-apps=pid,process_name', '--format=csv,noheader,nounits'],
-                            capture_output=True, text=True, check=True)
-    active = [line for line in result.stdout.splitlines() if line.strip() and 'No running' not in line]
-    if active:
-        raise RuntimeError('GPU compute processes are already active. Finish those jobs before starting this study: '
-                           + '; '.join(active))
+def require_idle_gpu(wait_seconds=120., *, clock=time.monotonic, sleep=time.sleep):
+    executable = shutil.which('nvidia-smi')
+    if executable is None and Path('/usr/lib/wsl/lib/nvidia-smi').is_file():
+        executable = '/usr/lib/wsl/lib/nvidia-smi'
+    if executable is None:
+        raise RuntimeError('Cannot check GPU availability: nvidia-smi was not found')
+    started = clock()
+    previous = None
+    while True:
+        result = subprocess.run([executable, '--query-compute-apps=pid,process_name', '--format=csv,noheader,nounits'],
+                                capture_output=True, text=True, check=True)
+        active = [line for line in result.stdout.splitlines() if line.strip() and 'No running' not in line]
+        if not active:
+            return
+        remaining = wait_seconds-(clock()-started)
+        if remaining <= 0:
+            raise RuntimeError('GPU compute processes are already active after the release grace period. '
+                               'Finish those jobs before starting this study: '+'; '.join(active))
+        if active != previous:
+            print('Waiting for GPU contexts to be released; study clock has not started: '+'; '.join(active), flush=True)
+            previous = active
+        sleep(min(2., remaining))
 
 
 def worker_command(args, root, kind, **options):
@@ -219,13 +237,18 @@ def worker(args, root):
     with log.open('a', buffering=1) as handle:
         os.dup2(handle.fileno(), 1)
         os.dup2(handle.fileno(), 2)
-        if args.worker == 'prepare':
-            prepare(root, study)
-        else:
-            p = Protocol.from_dict(study['protocol'])
-            if args.seed not in p.seeds or args.arm not in ARMS:
-                raise ValueError('Worker is outside the predeclared cohort')
-            run_branch(root, study, args.seed, args.arm, args.target)
+        try:
+            if args.worker == 'prepare':
+                prepare(root, study)
+            else:
+                p = Protocol.from_dict(study['protocol'])
+                if args.seed not in p.seeds or args.arm not in ARMS:
+                    raise ValueError('Worker is outside the predeclared cohort')
+                run_branch(root, study, args.seed, args.arm, args.target)
+        except Exception as error:
+            write_json(log.with_suffix('.failure.json'), {'identity': study['identity'],
+                'kind': type(error).__name__, 'message': str(error), 'log': str(log)})
+            raise
     return 0
 
 
@@ -233,9 +256,18 @@ def run(args, root):
     from benchmarks.process import run_process
     from benchmarks.nonstationary.forked.state import file_digest
     from .reporting import report
+    definition_path, plan_path = root/'definition.json', root/'experiment.json'
+    if definition_path.exists() and (root/'preparation/profile.json').exists() and not plan_path.exists():
+        saved = read_canonical(definition_path)
+        diagnostic = report_preparation(root, saved)
+        if not diagnostic['qualification']['passed']:
+            message = rejection_message(json.loads((root/'preparation/profile.json').read_text()))
+            write_json(root/'system_run.json', {'status': 'qualification_failed',
+                'definition_identity': saved['identity'], 'error': message,
+                'spent_seconds': diagnostic['spent_seconds']})
+            raise PreparationRejected(message)
     protocol = Protocol(hours=args.hours)
     draft = definition(root, protocol)
-    definition_path, plan_path = root/'definition.json', root/'experiment.json'
     if definition_path.exists():
         if read_canonical(definition_path) != draft:
             raise ValueError('Code, data or protocol changed; preserve this experiment and use a fresh --root')
@@ -245,17 +277,20 @@ def run(args, root):
         print(json.dumps({'status': 'design_only', 'definition': draft,
             'note': 'No native timing measurement or learning budget is frozen yet.'}, indent=2))
         return 0
-    write_json(root/'system_run.json', {'status': 'waiting_for_prerequisites', 'definition_identity': draft['identity']})
-    prerequisite = wait_for_mechanism(args)
-    require_idle_gpu()
-    if shutil.disk_usage(root).free < 15*2**30:
-        raise RuntimeError('Reserve at least 15 GiB of free space for full-state checkpoints and adapters')
-    status = {'status': 'preparing', 'definition_identity': draft['identity']}
+    status = {'status': 'waiting_for_prerequisites', 'definition_identity': draft['identity']}
     def interrupted(*_):
         raise KeyboardInterrupt()
     previous_handler = signal.signal(signal.SIGTERM, interrupted)
     try:
+        write_json(root/'system_run.json', status)
+        prerequisite = wait_for_mechanism(args)
+        status['status'] = 'waiting_for_gpu'
+        write_json(root/'system_run.json', status)
+        require_idle_gpu()
+        if shutil.disk_usage(root).free < 15*2**30:
+            raise RuntimeError('Reserve at least 15 GiB of free space for full-state checkpoints and adapters')
         with Budget(root/'budget.json', draft['identity'], args.hours+args.extra_hours) as budget:
+            status['status'] = 'preparing'
             write_json(root/'system_run.json', status)
             if plan_path.exists():
                 study = read_canonical(plan_path)
@@ -307,7 +342,21 @@ def run(args, root):
         print('Stopped at the cumulative deadline or interruption. Committed full states are resumable.', flush=True)
         return 124
     except BaseException as error:
-        status.update(status='failed', error=str(error))
+        message = str(error)
+        failure = root/'logs/preparation.failure.json'
+        rejected = isinstance(error, PreparationRejected)
+        if isinstance(error, subprocess.CalledProcessError) and status['status'] == 'preparing':
+            if failure.exists():
+                detail = json.loads(failure.read_text())
+                if detail['identity'] == draft['identity']:
+                    message = detail['message']
+                    rejected = detail['kind'] == 'PreparationRejected'
+            print(f'Preparation worker failed: {message}\nLog: {root/"logs/preparation.log"}', file=sys.stderr)
+        status.update(status='qualification_failed' if rejected else 'failed', error=message)
+        if (root/'preparation/profile.json').exists() and not plan_path.exists():
+            report_preparation(root, draft)
+        if rejected:
+            raise PreparationRejected(message) from error
         raise
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
@@ -343,8 +392,17 @@ def main(argv=None):
         return worker(args, root)
     if args.report_only:
         from .reporting import report
-        report(root, read_canonical(root/'experiment.json'))
-        print(f'Results: {root / "results/report.md"}')
+        if (root/'experiment.json').exists():
+            report(root, read_canonical(root/'experiment.json'))
+            print(f'Results: {root / "results/report.md"}')
+        else:
+            summary = report_preparation(root, read_canonical(root/'definition.json'))
+            print(json.dumps(summary, indent=2))
+            print(f'Results: {root / "results/preparation_report.md"}')
         return 0
     with exclusive(root):
-        return run(args, root)
+        try:
+            return run(args, root)
+        except PreparationRejected as error:
+            print(str(error), file=sys.stderr)
+            return 3

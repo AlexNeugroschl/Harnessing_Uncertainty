@@ -1,12 +1,13 @@
 # Harnessing Uncertainty
 
-Research on whether increasing curiosity after an environment changes improves
-adaptation on long-horizon tasks. The main experiment uses a controlled text
-crafting suite backed by the pinned NovelGridWorldsV2 engine. Tasks require
+Research on uncertainty-conditioned curiosity for long-horizon tasks. The current
+experiment compares curiosity variants on stationary ALFWorld from a verified
+supervised starting policy. Earlier non-stationary experiments use a controlled
+text crafting suite backed by the pinned NovelGridWorldsV2 engine. Tasks require
 multi-stage plans; tool, recipe, resource, or reward rules can change during
 training. These are custom experiments, not published NovelGym benchmark scores.
 
-The current experiment compares zero curiosity, constant curiosity, a temporary
+The controlled rule-change experiment compares zero curiosity, constant curiosity, a temporary
 boost triggered by observed failures, and a matched total-coefficient control.
 It includes stationary controls, paired training seeds, baseline competence
 checks, and held-out evaluations. Earlier oracle and high-constant diagnostics
@@ -14,13 +15,39 @@ remain available through the historical runners.
 
 ## Run the prepared experiment
 
-For the new **approximately twelve-hour confidence-curiosity learning study**, run:
+The current test is the **warm-started ALFWorld curiosity comparison**:
 
 ```powershell
-python run_confidence_study.py
+python run_warmstarted_curiosity.py
 ```
 
-It waits for the already queued mechanism check, measures the native ALFWorld
+It compares four methods across three paired seeds from the verified saved
+adapter, with fresh Adam state. Native GPU preparation selects between two
+memory-qualified microbatch configurations and freezes a balanced workload
+under a cumulative twelve-hour cap. See [the paired study protocol](docs/warmstarted_curiosity.md).
+
+The completed **baseline demonstration warm-start diagnostic** remains available:
+
+```powershell
+python run_alfworld_warmstart.py --report-only
+```
+
+It verifies native expert walkthroughs on 48 training games, applies two fixed
+supervised epochs with curiosity disabled, and compares 24 development tasks
+before and after using two matched sampling streams. A small training probe and
+teacher-forced loss help distinguish imitation from task generalization.
+Completed zero-success results are reported as negative research outcomes.
+The GPU phase has a cumulative four-hour safety cap and can resume with the same
+command. See [the warm-start protocol](docs/alfworld_warmstart.md).
+
+The larger confidence-curiosity runner remains available separately.
+The December 8 baseline pilot did not qualify (1/64 training successes and 0/6
+development successes). Its timings forecast about 28.5 hours for the original
+four-method, three-seed minimum workload, including timing margins. That design
+needs revision before another overnight run. Inspect the saved evidence with
+`python run_confidence_study.py --report-only`; this uses no GPU training.
+
+That runner waits for its prerequisite mechanism check, measures the native ALFWorld
 workload, and freezes a common training budget for four methods and three seeds.
 It saves complete optimizer/RNG checkpoints and resumes with the same command.
 The cumulative twelve-hour cap includes preparation; prerequisite waiting is

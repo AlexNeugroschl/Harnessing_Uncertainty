@@ -1,5 +1,20 @@
 # Twelve-hour confidence-curiosity learning study
 
+The December 8 preparation run failed its development-success qualification:
+1/64 training successes, 0/6 development successes both before and after eight
+rounds. Memory and complete-state replay passed. The conservative minimum-cost
+forecast was 28.48 hours (29.98-hour cap with reserve), so this original design
+also exceeds the intended twelve-hour budget. These are measured preparation
+results, not a completed comparison. Baseline learnability and study scope must
+be revised explicitly before another full run; increasing time alone does not
+resolve the failed qualification.
+
+`python run_confidence_study.py --report-only` now verifies and summarizes this
+failed preparation without loading a model or running further training. Raw
+profiles, logs and checkpoints are preserved. Rerunning a known failed pilot
+returns its detailed qualification result immediately instead of repeating GPU
+work. Changed code or study design requires a fresh root.
+
 Run from the repository directory, connected to AC power:
 
 ```powershell
@@ -11,6 +26,8 @@ hours for the already queued diagnostic/mechanism workflow, verifies that all
 mechanism arms exercised curiosity on identical data, and checks that no other
 GPU compute job is active. Waiting is outside the study clock. Run one copy.
 `--no-wait` returns immediately when the prerequisite is unfinished.
+GPU availability also has a two-minute release grace period to accommodate
+delayed CUDA cleanup. It never ignores an occupied process or kills another job.
 
 The default root is `runs/confidence_curiosity/overnight/`. This is a stationary
 ALFWorld experiment, separate from the earlier NovelGym rule-change studies.
@@ -115,6 +132,11 @@ The root contains `definition.json` (predeclared design), `experiment.json`
 (frozen measured workload), `budget.json`, `system_run.json`, `preparation/`,
 `baselines/`, `branches/` and `logs/`. Results are `results/summary.json`,
 `results/report.md` and `results/learning_curves.png`.
+When preparation does not qualify, `results/preparation_report.md` and
+`results/preparation_summary.json` explain the gate and minimum workload cost.
+Qualification rejection returns exit code 3 and is recorded separately from
+infrastructure failure. Worker failures include the underlying error and log
+path, rather than only the subprocess exit code.
 
 Resuming preserves the original cap. To explicitly allow two additional hours
 after exhausting it, use `--extra-hours 2`; this does not add training rounds.

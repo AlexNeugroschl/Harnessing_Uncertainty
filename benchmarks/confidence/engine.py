@@ -22,6 +22,7 @@ from empg.policy import LLMPolicy
 from empg.rollout import run_episodes
 from empg.trainer import seed_everything, update, gpu_memory_check
 from .protocol import Protocol, arm_config, digest, verify_artifacts
+from .preparation import PreparationRejected, qualification, rejection_message
 
 
 def execution_identity(cfg):
@@ -46,6 +47,13 @@ class Engine:
         self.policy = LLMPolicy(cfg.policy, seed=cfg.seed)
         self.bench = None
         try:
+            if cfg.train.initial_adapter:
+                from empg.config import adapter_fingerprint
+                if adapter_fingerprint(cfg.train.initial_adapter) != cfg.train.initial_adapter_sha256:
+                    raise ValueError('Initial adapter fingerprint changed')
+                self.policy.load_adapter(cfg.train.initial_adapter)
+                if study.get('reference_policy') == 'initial_adapter':
+                    self.policy.freeze_reference()
             self.bench = make_benchmark(cfg.benchmark, **cfg.env)
             self.optimizer = torch.optim.AdamW(self.policy.parameters(), lr=cfg.train.lr,
                 weight_decay=cfg.train.weight_decay, foreach=False)
@@ -161,14 +169,14 @@ def verify_branch(directory, study, seed, arm):
     return marker
 
 
-def run_branch(root, study, seed, arm, target):
+def run_branch(root, study, seed, arm, target, *, cfg=None):
     total = study['workload']['updates']
     if target not in study['workload']['checkpoints'][1:]:
         raise ValueError('Worker target is not a frozen checkpoint')
     directory = root/'branches'/f'{arm}_s{seed}'
     if (directory/'complete.json').exists():
         return verify_branch(directory, study, seed, arm)
-    cfg = arm_config(arm, root, seed, total)
+    cfg = cfg if cfg is not None else arm_config(arm, root, seed, total)
     engine = Engine(cfg, study)
     try:
         runtime = execution_identity(cfg)
@@ -195,6 +203,9 @@ def run_branch(root, study, seed, arm, target):
             save_state(directory/'snapshots/u0000/state.pt', state,
                        {'identity': state_id, 'post_update': 0, 'initial_sha256': header['state_sha256']})
         history = list(state['history'])
+        if (study.get('initial_weights_sha256')
+                and header['weights_sha256'] != study['initial_weights_sha256']):
+            raise ValueError('Paired branch did not start from the verified common adapter')
         if len(history) != iteration:
             raise ValueError('Checkpoint round and optimizer history disagree')
         # One shared initial panel per seed; the state must match across arms.
@@ -297,13 +308,13 @@ def prepare(root, definition):
             'successful_training_episodes': successful_episodes, 'training': history,
             'development_improved': final_score['success'] > initial_score['success'],
             'qualification_note': 'Requires nonzero task-success feedback and room to improve. This screen does not establish convergence or a curiosity benefit.'}
+        profile['qualification'] = qualification(profile)
         engine.policy.save(str(output/'pilot_adapter'))
         # Profile is published last and binds its companion training state and adapter.
         profile['artifacts'] = {k: v for k, v in artifact_manifest(output).items() if k != 'profile.json'}
         write_json(output/'profile.json', profile)
         if not qualified:
-            raise RuntimeError('Baseline pilot lacked nonzero task outcomes or evaluation headroom. '
-                               'Evidence was saved; the twelve-arm learning comparison was not launched.')
+            raise PreparationRejected(rejection_message(profile))
         return profile
     finally:
         engine.close()

@@ -169,6 +169,7 @@ class LLMPolicy:
         self._sampling_seed = None
         self._sampling_calls = 0
         self._request_context = None
+        self._reference_weights = None  # optional frozen initial LoRA policy, held on CPU
 
     # ------------------------------------------------------------------ io
     def encode_prompt(self, prompt: str | list[dict]) -> list[int]:
@@ -258,6 +259,34 @@ class LLMPolicy:
         from peft import set_peft_model_state_dict
         from peft.utils import load_peft_weights
         set_peft_model_state_dict(self.model, load_peft_weights(path, device=self.device))
+
+    def freeze_reference(self):
+        """Anchor KL to the current LoRA policy without a second full GPU model."""
+        if not self.use_lora or getattr(self, '_reference_weights', None) is not None:
+            raise ValueError('Freeze the initial LoRA reference exactly once, before training')
+        self._reference_weights = {n: p.detach().cpu().clone()
+            for n, p in self.model.named_parameters() if p.requires_grad}
+
+    @contextmanager
+    def _reference_context(self):
+        reference = getattr(self, '_reference_weights', None)
+        if reference is None:
+            with self.model.disable_adapter():
+                yield
+            return
+        parameters = {n: p for n, p in self.model.named_parameters() if p.requires_grad}
+        if parameters.keys() != reference.keys():
+            raise ValueError('Trainable parameter set changed after reference initialization')
+        current = {n: p.detach().cpu().clone() for n, p in parameters.items()}
+        try:
+            with torch.no_grad():
+                for name, p in parameters.items():
+                    p.copy_(reference[name])
+            yield
+        finally:
+            with torch.no_grad():
+                for name, p in parameters.items():
+                    p.copy_(current[name])
 
     # ------------------------------------------------------------ generate
     @contextmanager
@@ -527,7 +556,7 @@ class LLMPolicy:
                 representatives.append(i)
             inverse.append(seen[key])
         order = sorted(representatives, key=lambda i: lengths[i])
-        ctx = self.model.disable_adapter() if (reference and self.use_lora) else _null()
+        ctx = self._reference_context() if (reference and self.use_lora) else _null()
         with ctx:
             for idx in token_microbatches(order, lengths, mb, self.cfg.micro_batch_tokens):
                 lp, ent, mask = self.forward_logprobs(
