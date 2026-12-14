@@ -1,310 +1,396 @@
 # Harnessing Uncertainty
 
-Research on uncertainty-conditioned curiosity for long-horizon tasks. The current
-experiment compares curiosity variants on stationary ALFWorld from a verified
-supervised starting policy. Earlier non-stationary experiments use a controlled
-text crafting suite backed by the pinned NovelGridWorldsV2 engine. Tasks require
-multi-stage plans; tool, recipe, resource, or reward rules can change during
-training. These are custom experiments, not published NovelGym benchmark scores.
+An experimental study of **where to place curiosity bonuses when training
+language-model agents on long-horizon tasks**.
 
-The controlled rule-change experiment compares zero curiosity, constant curiosity, a temporary
-boost triggered by observed failures, and a matched total-coefficient control.
-It includes stationary controls, paired training seeds, baseline competence
-checks, and held-out evaluations. Earlier oracle and high-constant diagnostics
-remain available through the historical runners.
+> When an agent reaches a new state, should its training bonus be larger if
+> repeated samples disagree about which action to take?
 
-## Run the prepared experiment
+The project tests whether disagreement over executable commands is a useful
+signal for allocating exploration incentives. It compares that signal with
+uniform novelty rewards, token-level entropy and shuffled allocations.
 
-The current test is the **warm-started ALFWorld curiosity comparison**:
+**Research status, December 13, 2026:** both exploratory pilots have completed.
+They have not established a benefit from action-disagreement weighting. The
+larger confirmation study is implemented but has not completed. The method is
+an incremental combination of established ideas; its substantive novelty and
+publication value are unestablished.
 
-```powershell
-python run_warmstarted_curiosity.py
-```
+## Why study this?
 
-It compares four methods across three paired seeds from the verified saved
-adapter, with fresh Adam state. Native GPU preparation selects between two
-memory-qualified microbatch configurations and freezes a balanced workload
-under a cumulative twelve-hour cap. See [the paired study protocol](docs/warmstarted_curiosity.md).
+In a long-horizon task, an agent may need many actions before receiving a
+success reward. A novelty bonus supplies intermediate feedback for reaching
+states it has not visited within the episode.
 
-The completed **baseline demonstration warm-start diagnostic** remains available:
+Giving every first visit the same bonus can reward useful investigation and
+aimless exploration. This project asks whether disagreement about the next
+command helps identify decisions where that bonus is useful.
 
-```powershell
-python run_alfworld_warmstart.py --report-only
-```
+There are two different kinds of variation:
 
-It verifies native expert walkthroughs on 48 training games, applies two fixed
-supervised epochs with curiosity disabled, and compares 24 development tasks
-before and after using two matched sampling streams. A small training probe and
-teacher-forced loss help distinguish imitation from task generalization.
-Completed zero-success results are reported as negative research outcomes.
-The GPU phase has a cumulative four-hour safety cap and can resume with the same
-command. See [the warm-start protocol](docs/alfworld_warmstart.md).
+- **Token uncertainty:** uncertainty over the words generated in one response.
+- **Action disagreement:** variation in executable commands across several
+  independently generated responses to the same prompt.
 
-The larger confidence-curiosity runner remains available separately.
-The December 8 baseline pilot did not qualify (1/64 training successes and 0/6
-development successes). Its timings forecast about 28.5 hours for the original
-four-method, three-seed minimum workload, including timing margins. That design
-needs revision before another overnight run. Inspect the saved evidence with
-`python run_confidence_study.py --report-only`; this uses no GPU training.
+Two responses can use different reasoning or wording but select the same
+command. The hypothesis is that action disagreement may better identify where
+to place an exploration incentive. This distinction already appears in prior
+work; whether it helps this particular bonus allocation is the empirical question.
 
-That runner waits for its prerequisite mechanism check, measures the native ALFWorld
-workload, and freezes a common training budget for four methods and three seeds.
-It saves complete optimizer/RNG checkpoints and resumes with the same command.
-The cumulative twelve-hour cap includes preparation; prerequisite waiting is
-outside that clock. See [the study protocol](docs/confidence_study.md) for the
-comparison, qualification gates, reporting and timing limitations.
+## The method
 
-The previous **v6 shared-checkpoint study** remains available:
+The current environment is **native stationary ALFWorld**, a text-based
+household-task benchmark. The policy is **Qwen2.5-1.5B-Instruct with rank-16
+LoRA**, initialized from one verified supervised adapter.
 
-```powershell
-python run_novelgym_fork.py --prepare-only
-python run_novelgym_fork.py --estimate-only
-python run_novelgym_fork.py
-```
+At each decision:
 
-The local prepared plan has 21 branches, three fixed seeds and eight post-change
-rounds per branch. Its conservative forecast is 11.4 hours, with a 12.5-hour hard
-cap to retain timing headroom. It has passed full-state replay, development shock
-qualification and maximum-context/token-budget memory checks. The final code
-suite passed 651 tests; its CUDA-specific check was also verified separately.
-The completed study is stored in that directory. Its timing measurements were
-collected on battery power; the AC run completed faster than the forecast.
+1. Generate one ordinary response from the current policy for execution.
+2. Collect **four additional independent diagnostic responses to the identical
+   pre-action prompt**, at temperature 1.0 and top-p 1.0.
+3. Parse and canonicalize their commands. Whitespace and documented placement
+   aliases are merged; object, receptacle and instance identifiers are retained.
+   Malformed responses share an invalid-format category.
+4. Compute categorical entropy over the four sampled command categories.
+5. Execute the reserved action and determine whether its transition reached a
+   previously unvisited **parsed observable state** within the episode. Include
+   the reset state in the visited set.
+6. Redistribute the episode's novelty-bonus budget toward first-visit steps
+   with greater command disagreement.
+7. Add the resulting per-step term to the training advantages and update the policy.
 
-## Duration and sampling-temperature diagnostic
+The diagnostic responses never choose or replace the executed action, interact
+with the environment, or enter the policy-gradient token loss. Training uses
+one executed sample, without best-of-N selection. Evaluation disables probes
+and curiosity bonuses.
 
-```powershell
-python run_adaptation_diagnostic.py
-python run_adaptation_diagnostic.py --report-only
-python -m benchmarks.nonstationary.adaptation_analysis
-```
+The implementation collects probes during generation, before the transition.
+Deferring them until after the first-visit check, while retaining the original
+prompt and frozen rollout policy, is a proposed optimization.
 
-The follow-up restores the same baseline-only full states for seeds 10, 11 and
-12 and trains the no-curiosity control for 32 post-change rounds. All training
-settings match the completed study. The first eight rounds must reproduce its
-trajectories, losses, final weights and Adam state exactly. Training remains at
-temperature 1.0, as required by the current on-policy scorer.
+### Disagreement estimate
 
-At rounds 0, 8, 16, 24 and 32, identical weights are evaluated on fixed train and
-development panels at temperatures 0.4 and 1.0, with two sampling streams. Final
-test tasks are excluded. Evaluation restores the full training/RNG state between
-cells. Full states are committed every two rounds; probe checkpoints and the
-latest commit are retained to bound storage and allow resumption. Windows launch
-requires AC power; `--plan-only` works on battery. Results are written under
-`runs/nonstationary/adaptation_diagnostic/`. The six-hour limit is a safety cap.
-
-This diagnostic separates training duration, sampling temperature and layout
-generalization. It does not establish a curiosity benefit. Paired effects are
-reported only for the complete fixed seed cohort.
-
-The subsequent [confidence-curiosity plan](benchmarks/configs/studies/confidence_curiosity.json)
-uses stationary ALFWorld as the primary mechanism test and tool-rule changes as
-a separate robustness test. `empg_cur_uncertain` adds current-step entropy-gated
-novelty while retaining EMPG's positive future-clarity bonus; `empg_cur_constant`
-provides the constant-coefficient comparison. Counterfactual matched-budget and
-shuffled-bonus controls are also integrated and unit-tested. These controls
-preserve each trajectory's raw curiosity budget on the same rollout. Entropy is
-a relative uncertainty proxy, not a calibrated probability of making an error.
-
-```powershell
-python run_research_followup.py
-```
-
-The coordinator waits for all three diagnostic seeds, verifies their saved
-artifacts, generates the duration/temperature analysis, then runs a five-arm GPU
-mechanism check on stationary ALFWorld. Each arm starts with identical weights
-and the same first rollout batch and takes two optimizer steps. This checks
-bonus allocation, reproducibility and GPU execution; it cannot establish a
-learning benefit. The learning budget for a multi-seed comparison remains to be
-selected using development data. The mechanism check can also be launched with
-`python run_confidence_smoke.py` after the diagnostic has finished.
-
-## Shared-checkpoint study protocol
-
-Preparation runs fresh-engine replay checks, trains one common old-rule prefix
-per seed, verifies competence and an actual rule-change shock, and replays a
-complete restored PPO update. Maximum-context memory checks and native timings
-must pass before the fixed overnight plan is written. Preparation runs separately
-from the twelve-hour experiment clock. It does not evaluate final tasks.
-
-The shared baseline warmup is checked after 2, 4, 6, and 8 rounds and stops only
-when old-rule success and return both meet their predeclared floors. It uses
-zero curiosity and no changed-rule training. Failure at the cap stops preparation;
-the threshold and seed cohort are preserved. The actual prefix length is frozen
-for each seed and its detector uses that complete baseline history.
-
-The study uses three fixed primary seeds (10, 11, 12). For each seed, all branches
-start with identical weights, Adam moments, data/RNG streams, and observed failure
-history. Changed-rule branches compare zero curiosity, constant 0.02 curiosity,
-a single detected 0.04 boost for two updates, and a constant coefficient matched
-to the detector's actual summed coefficient exposure. Matching coefficients does
-not match realized intrinsic rewards, which depend on each policy's trajectories.
-No-change branches retain the old rules and compare zero, constant, and detected
-curiosity. These 21 branches replace the oracle diagnostic with a third fixed
-seed and a dose control. There are no score-dependent reserve replications.
-
-Each post-fork round uses eight training episodes (two groups of four) and exactly
-two AdamW steps. The common baseline warmup uses sixteen episodes and four steps.
-The smaller round reduces actual scoring/backward work; changing the mini-batch
-count alone would still process the same data in one epoch. Sampling
-streams follow episode identity and turn, with deterministic inference kernels
-and deterministic training operations. Every worker must reproduce its seed's
-baseline panel before learning. The detector can issue one complete boost window;
-late or repeated triggers cannot silently increase exposure. The dose control
-is assigned using only its donor's completed training coefficient trace.
-
-All branches share the fixed 0.665 return target (canonical optimal return 0.67).
-Recovery requires two consecutive observed crossings; a missing crossing is
-right-censored. Reports include common-target shortfall, early failures/returns,
-final return/success, retention, detector behavior, and paired seed/task effects.
-The primary contrast is detected versus dose-matched curiosity on the
-common-target shortfall area; lower is better. Detected versus constant/zero
-curiosity and final return are secondary contrasts. Success, retention, and
-stationary false alarms help interpret those effects. All contrasts are reported,
-including failed or inconclusive results.
-Old-rule competence must also satisfy a return floor before branching. The
-experiment measures the effect of curiosity **after** the fork, rather than the
-effect of different pre-change training histories.
-
-Suite v6 uses fresh train layouts from 300,000, development layouts from
-2,600,000, and final layouts from 6,000,000. Repeated development evaluations use
-eight tasks and two independent sampling streams. Final evaluations use 32 tasks
-and two streams; repeats are averaged within tasks, never counted as extra
-training seeds. Eight or more post-fork rounds are required, with the largest
-common budget fitted from actual GPU measurements. Preparation fails if the
-complete fixed cohort does not fit. Three seeds still give exploratory evidence.
-
-Files live in `runs/nonstationary/fork_12h/`: `experiment.json` records the
-definition, `prefixes/` stores content-verified full training states, `plan.json`
-freezes the workload and preparation evidence, `branches/` holds results, and
-`results/` contains comparisons and curves. Completed branches resume only when
-all artifact hashes match; an interrupted branch restarts from its common fork.
-Use a fresh `--root` when changing the protocol. `--report-only` rebuilds reports.
-Qualified baseline-only checkpoints can be reused with `--prefix-source PATH`.
-This requires the identical baseline configuration and initializer and preserves
-the original producer definition and full state provenance. Both development
-panels are replayed before import. A source snapshot that reconstructs the
-qualified producer's code can also reuse qualification when all numerical code,
-numerical protocol parameters, configuration and runtime match; the wall-clock
-allowance may differ. Planner changes alone do
-not invalidate numerical evidence. Every real branch still replays its baseline
-before learning. Changed
-rule training and final outcomes are never imported into a starting checkpoint.
-Baseline inference replay evidence can be reused when the baseline configuration
-and core execution hash match, with its original producer recorded. Full training
-replay, diverse-row timing, and memory evidence can be reused only with the
-stricter numerical source verification above; fresh GPU profiling must confirm
-the same hardware, library versions, and execution configuration.
-Probe and final evaluation batch shapes are timed directly on development tasks.
-The planner uses whole-panel timings, including both sampling streams and
-inference session overhead, rather than scaling small-batch episode rates.
-`--reuse-profile PATH` can reuse measured evaluation-shape timings when adjusting
-the wall-clock allowance; it checks the current GPU, libraries, model and execution
-configuration and records the original producer and content hash.
-
-The completed v5 experiment remains available through
-`python run_novelgym_shift.py --report-only`. See its
-[v5 tool-swap protocol](docs/shift_protocol.md). The original commands were:
-
-```powershell
-python run_novelgym_shift.py --prepare-only
-python run_novelgym_shift.py --estimate-only
-python run_novelgym_shift.py
-```
-
-This includes zero curiosity, constant curiosity, an oracle-timed boost, and a
-failure-detected boost. Harvesting requires the axe before the switch and the
-pickaxe afterward. Every action costs 0.01 reward, so extra recovery actions
-remain measurable when all agents eventually finish. It measures early failures
-and return recovery, and stops before
-changed-rule learning if a development probe shows no meaningful shock.
-The fresh root is `runs/nonstationary/shift_12h/`; preparation checks learnability
-and calibrates the workload on your GPU before freezing a 12-hour plan.
-
-The completed [v4 recovery study](docs/recovery_protocol.md) remains available
-through `run_novelgym_recovery.py`. Its final success was 100% for all tested
-methods; every method had curiosity, and the old and new rules admitted a shared
-axe-equipped solution. It did not establish whether curiosity was necessary.
-
-## Historical v3 commands
-
-Inspect or regenerate the completed v3 experiment from PowerShell:
-
-```powershell
-python run_novelgym_12h.py --estimate-only
-python run_novelgym_12h.py --report-only
-```
-
-The v3 run completed in 11 hours 43 minutes with no changed-rule successes.
-The first command inspects that frozen plan and the second rebuilds its reports.
-Windows forwards to the existing Ubuntu-24.04 WSL GPU environment. Keep the
-machine awake and plugged in while it runs.
-
-Outputs live in `runs/nonstationary/12h/`: `plan.json` freezes the protocol,
-`system_run.json` records progress, `matrix/` holds adapters and metrics, and
-`results/` contains comparisons, paired intervals, and learning curves.
-
-See [the 12-hour workflow](docs/nonstationary_12h.md) for preparation on another
-machine, exact controls, budget fitting, optional replications, and interruption
-behavior. [Validation](docs/nonstationary_validation.md) records real GPU checks
-and their limits. A short integration run establishes functionality; the long run
-is needed to measure whether curiosity boosts help.
-
-## Setup and custom experiments
-
-Inside the existing WSL environment:
-
-```bash
-source ~/venvs/empg-vllm/bin/activate
-python -m pip install -r requirements-novelgym.txt
-pytest tests -q
-```
-
-For a new installation, use `scripts/setup_wsl.sh` with `EMPG_VLLM=1` and
-`EMPG_VENV=~/venvs/empg-vllm`, then install the native dependency above.
-
-```powershell
-python run_novelgym.py --estimate-only
-python run_novelgym_warmup.py
-python run_novelgym_calibrate.py --initial-adapter runs/novelgym_warmup/adapter --tune
-```
-
-[The research protocol](docs/nonstationary_research.md) describes longer
-dependency chains, recurring changes, dose sweeps, reward shifts, and the optional
-official AdaExploreBench evaluation through `run_adaexplore.py`.
-
-## Code organization
+Let `K = 4`, and let `p_hat_it(a)` be the fraction of diagnostic samples whose
+canonical command is `a` at step `t` of episode `i`:
 
 ```text
-run_novelgym_12h.py          prepare, validate, freeze, and execute the bounded study
-run_novelgym_recovery.py     v4 development-gated study with more adaptation rounds
-run_novelgym_shift.py        v5 tool swap, zero curiosity, and early recovery measures
-run_novelgym_pilot.py        short-task learning gate with paired development probes
-run_novelgym_diagnose.py     exact action-catalog and shared-rollout novelty diagnostics
-run_novelgym.py              configurable non-stationary experiment matrix
-run_novelgym_warmup.py       shared baseline-only skill initialization
-run_novelgym_calibrate.py    native timing, competence, and memory checks
-run_adaexplore.py            complementary official static/dynamic evaluation
-benchmarks/nonstationary/
-  overnight.py              whole-run deadline and optional seed replications
-  matrix.py                 treatments, configuration, execution, and exact reuse
-  budget.py calibration.py  measured workload fitting and GPU selection
-  warmup.py                 recovery demonstrations and held-out competence gates
-  reporting.py              paired comparisons and adaptation curves
-  adaexplore.py             upstream runtime and batched local inference
-benchmarks/configs/tiers/   native screen, longer suite, and 12-hour presets
-empg/                       shared policy, rollout, curiosity, advantages, and PPO
-empg/envs/novelgym_env.py    real native crafting transitions and text interface
-tests/                      CPU invariants, native environments, and integration checks
-docs/                       protocol, validation, and historical research notes
+u_it = -sum_a[p_hat_it(a) * log(p_hat_it(a))] / log(K)
 ```
 
-GPU execution uses batched vLLM generation, prefix caching, sleeping inference
-workers during LoRA updates, bf16, bounded microbatches, and exact response-only
-vocabulary scoring. Repeated identical responses share computation with their
-original multiplicity, advantage, and optimizer boundaries preserved. Calibration
-rejects settings that fail memory stress checks.
+This plug-in estimate lies in `[0, 1]`: zero for complete agreement and one for
+four distinct commands. It measures **behavioral diversity from one policy**.
+It is not calibrated error probability, Bayesian epistemic uncertainty,
+environmental stochasticity or information gained from an action.
 
-The [original ALFWorld replication guide](docs/replication_guide.md),
-[paper fidelity review](docs/paper_fidelity_review.md), and historical code and
-artifacts remain available. `run_benchmarks.py` retains the replication workflow;
-the `run_novelgym*` commands are the main research entry points.
+### Bonus allocation
+
+Let `n_it` equal one when the post-action parsed state is a first visit, and
+zero otherwise. Let `N_i = sum_t n_it` and `eta = 0.005`:
+
+```text
+b_it = eta * N_i * n_it * (1 + u_it) / sum_s[n_is * (1 + u_is)]
+```
+
+An episode with no first visits receives zero. On an identical observed
+trajectory, every allocation has the same total raw bonus:
+
+```text
+sum_t b_it = eta * N_i
+```
+
+For example, suppose three steps reach new states and their disagreement
+scores are `0, 1, 0`:
+
+| Step | Uniform novelty | Action-weighted novelty |
+|---|---:|---:|
+| First | 0.00500 | 0.00375 |
+| Second | 0.00500 | 0.00750 |
+| Third | 0.00500 | 0.00375 |
+| **Total** | **0.01500** | **0.01500** |
+
+The experiment changes where the incentive is placed. Fully agreeing decisions
+still receive a positive bonus if they reach a new state: this is a soft
+weighting, not an uncertainty threshold.
+
+**Conservation is counterfactual on the same trajectory.** Different learned
+policies can discover different numbers of states and receive different totals.
+The equality does not imply equal token-weighted losses, equal gradient norms,
+policy-invariant reward shaping or an unbiased information-gain objective.
+
+### Relationship to EMPG
+
+Most conditions use Entropy-Modulated Policy Gradients (EMPG). EMPG rescales
+outcome advantages using mean token entropy and adds a future-clarity term based
+on the next sampled response's entropy. The novelty allocation is a separate
+research extension, added before final batch centering.
+
+The project therefore tests an interaction with EMPG, rather than establishing
+that the allocation works with every policy-gradient algorithm.
+
+## Potential contribution and prior work
+
+The narrow candidate contribution is:
+
+> Using same-prompt sampled executable-command entropy to redistribute a
+> conserved episodic first-visit novelty-bonus budget across decisions during
+> LLM-agent reinforcement learning.
+
+No exact full-combination match was found in the checked literature. That is
+**not proof of novelty**, and combining existing components does not by itself
+establish a meaningful methodological advance.
+
+The potential scientific contribution is evidence about whether the uncertainty
+signal, allocation alignment and weighting direction improve learning, together
+with explanations of failures and costs. Present results do not establish an improvement.
+
+| Work | Established overlap | Difference from this experiment |
+|---|---|---|
+| [EMPG](https://arxiv.org/abs/2509.09265) | Entropy-modulated advantages and future clarity | Supplies the backbone, without this command-disagreement novelty allocation |
+| [EAST](https://arxiv.org/html/2406.00244v1) | Parsed-action uncertainty versus token randomness | Controls exploration through activation steering |
+| [CovGPO](https://arxiv.org/html/2607.22724v2) | First-visit observation coverage in agent RL | Uses conditional coverage-based advantages in eligible failed groups |
+| [MCC-PGPSE](https://arxiv.org/html/2608.27507v1) | Intrinsic-reward redistribution conserving total mass | Weights parallel policies by marginal coverage contribution |
+| [GTPO / GRPO-S](https://arxiv.org/html/2508.04349v6) | Entropy-weighted LLM rewards, including positive-mass conservation under specified coefficient constraints | Uses token/sequence entropy and outcome-based allocation |
+| [EGRR in VidForensics-M1](https://arxiv.org/html/2608.11201v1) | Redistribution preserving label-correct reward mass | Allocates across responses using evidence quality in video forensics |
+
+The [frozen literature assessment](docs/allocation_prior_art.json) records the
+sources considered when version 2 was defined. GTPO and EGRR were checked
+later and are documented here separately; the frozen assessment remains
+unchanged to preserve experiment identities. Uncertainty-driven exploration,
+action entropy, first-visit rewards and reward-mass conservation are established ideas.
+
+## Experiments and controls
+
+| Condition | Training change | Revised pilot | Longer design |
+|---|---|:---:|:---:|
+| GRPO | Local group-relative outcome baseline | | Yes |
+| EMPG | Existing entropy scaling and future clarity; no state curiosity | | Yes |
+| CovGPO | Coverage wrapper adapted to the local GRPO training path | | Yes |
+| Uniform | EMPG plus `eta` at every first visit | Yes | Yes |
+| Token | Allocate novelty mass using batch-normalized mean token entropy | Yes | Yes |
+| Action | Allocate novelty mass using sampled-command disagreement | Yes | Yes |
+| Shuffled | Permute action bonuses among the episode's novel steps | Yes | Yes |
+| Inverse | Allocate using `1 - action_disagreement` | | Yes |
+
+Uniform tests whether disagreement helps beyond novelty alone. Token compares
+uncertainty signals. Shuffled preserves the bonus multiset while breaking its
+alignment with decisions. Inverse tests the proposed weighting direction,
+while preserving raw mass rather than the exact bonus multiset.
+
+All training arms pay for the same diagnostic instrumentation. This supports
+a controlled mechanism comparison, **not a compute-efficiency claim against
+uninstrumented GRPO or EMPG trained for equal wall time**.
+
+| Setting | Revised pilot | Longer confirmation design |
+|---|---:|---:|
+| Methods | 4 | 8 |
+| Paired RL seeds | 3: 50-52 | 8: 60-67 |
+| Rounds per method/seed | 16 | 40 |
+| Executed episodes per round | 4 | 4 |
+| AdamW steps per round | 2 | 2 |
+| Total training episodes | 768 | 10,240 |
+| Development games | 24 | 24 separate games |
+| Confirmation games | None | 96 |
+| Default session limit | 12 active hours | 12 active hours |
+
+The pilot's primary comparison is **action minus uniform in development
+success AUC**, the normalized area under the five-checkpoint learning curve.
+The longer design's primary comparison is **action minus uniform in final
+unseen success at temperature 1.0**, with six Holm-corrected secondary contrasts.
+Temperature 0.4 is descriptive robustness, not a temperature selected as primary
+after observing outcomes. The long design evaluates this extra temperature
+only for action, uniform and the frozen policy.
+
+Reports use paired training-seed effects and family-stratified crossed
+seed/task bootstrap intervals. Evaluation episodes are not independent training
+replications. All replications share one supervised initialization. Public
+ALFWorld evaluation data have historical exposure within this project;
+they are not a pristine new test set.
+
+The [full protocol](docs/novelty_allocation_study.md) describes panel exclusions,
+qualification gates, CovGPO conformance boundaries, inference and recovery.
+
+## Results so far
+
+These are **exploratory development results**, not held-out confirmation scores
+or reproductions of published EMPG/CovGPO benchmark results.
+
+### Revised allocation pilot: complete
+
+All four conditions completed across three seeds, with 16 rounds per condition.
+The saved report marks artifact integrity verified. Active runtime, including
+preparation, was approximately **11.5 hours**.
+
+Mean final success on the same 24 development games:
+
+| Policy | Temperature 1.0 | Temperature 0.4 |
+|---|---:|---:|
+| Frozen supervised starting policy | 50.0% | 62.5% |
+| Uniform novelty | 51.4% | 59.7% |
+| Token-weighted novelty | 55.6% | 61.1% |
+| Action-weighted novelty | 48.6% | 63.9% |
+| Shuffled action bonuses | 47.2% | 65.3% |
+
+The primary learning-curve effect, action minus uniform, was **-1.74 percentage
+points**, with a paired-seed 95% interval of **[-21.20, +17.73]** points and an
+exact two-sided sign-flip `p = 0.75`. Action minus token was -2.95 points;
+action minus shuffled was -0.17 points. Neither secondary comparison established
+an advantage. Wide intervals do not establish equivalence or prove that the
+method can never help.
+
+The operational learning screen passed because at least one condition showed
+a positive average development or training-probe gain. That gate does not
+require a positive primary effect and is not evidence that the proposed method
+works. The exploratory results do not establish a benefit from uncertainty-directed allocation.
+
+Local artifacts: [report](runs/novelty_allocation_v2/overnight/results/report.md),
+[summary and per-seed diagnostics](runs/novelty_allocation_v2/overnight/results/summary.json).
+These files may be absent in a fresh clone.
+
+### Original action pilot: complete
+
+The earlier pilot used EMPG, token, action and shuffled conditions, three seeds
+and 20 rounds per condition. It completed 960 training episodes in approximately
+13.2 active hours. Action and token weighting tied on its primary development
+AUC comparison; action minus shuffled was -0.35 percentage points.
+
+This pilot lacked the uniform-novelty control. Its panels, seeds and workload
+differ from the revised pilot, so their results are not pooled.
+See its [protocol](docs/action_uncertainty_study.md) and local
+[report](runs/action_uncertainty/overnight/results/report.md).
+
+## Running and reproducing the studies
+
+### Environment and prerequisites
+
+ALFWorld's TextWorld backend runs in Linux. The local Windows launcher forwards
+commands to the existing Ubuntu-24.04 WSL environment. GPU execution requires
+CUDA and AC power on the laptop.
+
+For environment setup inside WSL:
+
+```bash
+EMPG_VLLM=1 EMPG_VENV=~/venvs/empg-vllm bash scripts/setup_wsl.sh
+source ~/venvs/empg-vllm/bin/activate
+```
+
+The setup script installs dependencies and downloads ALFWorld data. It does not
+recreate the completed supervised adapter or historical study artifacts.
+The default allocation runner also expects:
+
+- A verified supervised source at `runs/alfworld_warmstart/baseline/`.
+- The historical task-panel definition under
+  `runs/confidence_curiosity/warmstarted_12h/`.
+- For confirmation, a completed **version-2 allocation pilot** using the same
+  supervised source. The original action pilot is not interchangeable.
+
+See the [supervised warm-start protocol](docs/alfworld_warmstart.md),
+[paired warm-started study](docs/warmstarted_curiosity.md), and
+[original replication guide](docs/replication_guide.md) for their preparation.
+This is an artifact-dependent local research pipeline, not a one-command
+reproduction from an empty clone. Setup requirements contain version ranges;
+saved experiments fingerprint their actual runtime, model, data and source.
+
+### Inspect or resume the pilot
+
+From the repository root in PowerShell:
+
+```powershell
+python run_allocation_study.py --status
+python run_allocation_study.py --report-only
+```
+
+The command below creates or resumes the fixed pilot. With the current
+completed local artifacts it reports completion rather than retraining:
+
+```powershell
+python run_allocation_study.py
+```
+
+`--plan-only` resolves the scientific workload without GPU training;
+`--prepare-only` performs native qualification without starting main learning.
+
+### Optional longer confirmation
+
+The implemented confirmation can be launched after reviewing the pilot:
+
+```powershell
+python run_allocation_study.py --study long
+```
+
+This command is **not a recommendation to commit the larger compute budget
+based on the current results**. The last saved long-run status records an
+earlier prerequisite failure, before the revised pilot completed; no completed
+long-study result exists.
+
+Rerun the same command to resume subsequent sessions. `--session-hours 12`
+bounds one invocation; `--total-hours` changes the saved cumulative allowance,
+not the number of rounds. A 12-hour session does not promise a complete study.
+The larger design may require many nights. Earlier transferred timing previews
+were approximately 153 hours for confirmation; native preparation recalibrates
+costs, and this estimate is not a statistical runtime interval.
+
+Checkpoints retain model weights, Adam state and RNG state. Rounds and evaluation
+batches are committed atomically. Abrupt termination can lose the current
+uncommitted unit; completed units are reused. Exclusive locks prevent duplicate
+runners, and the final evaluation barrier requires all training branches to finish.
+
+Scientific changes require a fresh experiment root and a new frozen definition.
+A fresh directory with identical seeds and data is not an independent replication.
+Keep original results and report all planned contrasts, including negative ones.
+
+## Limitations and follow-up questions
+
+- **Compute:** four extra samples generate roughly five times the response tokens.
+  Batched execution means this is not five times training wall time. An equal
+  wall-time learning comparison against an uninstrumented baseline remains missing.
+- **Signal strength:** `eta = 0.005` and bounded `1 + u` weighting are fixed.
+  Sweeps over strength and sharpness are proposed, not implemented study arms.
+- **Backbone interaction:** allocation is currently tested on EMPG. Plain GRPO
+  is a reference, but GRPO plus uniform/action novelty is not included in this design.
+- **Estimator:** four samples give a coarse, noisy histogram. A `K = 2, 4, 8`
+  study must account for the changing `log(K)` normalization, rather than
+  attributing every difference to estimator noise.
+- **Meaning:** several equally good commands can produce disagreement, while
+  confidently repeated wrong commands can produce none. Novelty is not a label
+  of useful task progress; valid formatting is not correct action selection.
+- **Generality:** one model, one supervised initialization, one stationary
+  environment and small pilot panels limit inference. A second environment,
+  multiple initializations and explicit non-stationary shifts are future work.
+- **Publication:** established principles and components are not claimed as new.
+  Reproducible improvements or informative, sufficiently precise negative
+  findings would be needed to establish an empirical contribution.
+
+## Code and research records
+
+```text
+run_allocation_study.py       current version-2 runner
+benchmarks/allocation_study/  allocation, diagnostics, protocol, calibration,
+                             training, recovery and reporting
+run_action_study.py           preserved version-1 study
+benchmarks/action_study/      original action-uncertainty protocol
+empg/                        shared policy, rollout, scoring, advantages and trainer
+empg/envs/alfworld_env.py     native ALFWorld environment and observable state keys
+tests/test_allocation_study_* formula, optimizer, protocol and recovery checks
+docs/                        methods, prior art, setup and historical protocols
+runs/                        local definitions, checkpoints, audits and reports
+```
+
+The local execution profile uses an RTX 5060 Laptop GPU with 8 GiB VRAM, BF16,
+bounded analytic scoring, length-aware microbatches, batched vLLM probes and
+sleeping inference workers during updates. Qualification includes memory stress,
+native control updates and fresh-process replay. These engineering checks
+establish execution properties, not scientific effectiveness.
+
+CPU regression tests can be run inside the prepared WSL environment without
+competing for the GPU:
+
+```bash
+CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q
+```
+
+Earlier experiments studied curiosity boosts after rule changes in custom
+crafting environments backed by NovelGridWorldsV2. Their protocols and commands
+remain in the [archived workflow guide](docs/legacy_workflows.md) and
+[non-stationary research protocol](docs/nonstationary_research.md).
+They are separate experiments and do not establish non-stationary efficacy for
+the current ALFWorld allocation method.

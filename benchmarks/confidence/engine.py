@@ -39,12 +39,12 @@ def execution_identity(cfg):
 
 
 class Engine:
-    def __init__(self, cfg, study):
+    def __init__(self, cfg, study, *, policy_class=None):
         setup_execution()
         seed_everything(cfg.seed)
         started = time.perf_counter()
         self.cfg, self.study = cfg, study
-        self.policy = LLMPolicy(cfg.policy, seed=cfg.seed)
+        self.policy = (policy_class or LLMPolicy)(cfg.policy, seed=cfg.seed)
         self.bench = None
         try:
             if cfg.train.initial_adapter:

@@ -1,0 +1,44 @@
+{
+  "checked_on": "2026-12-11",
+  "assessment": "No exact implementation match found in the checked sources. Incremental empirical mechanism study; novelty and publication are unestablished.",
+  "candidate_question": "On stationary ALFWorld, does same-prompt parsed-command disagreement improve within-episode allocation of first-visit bonus mass compared with uniform, token, shuffled and inverse controls?",
+  "proposed_rule": "eta*N_i*n_it*(1+u_it)/sum_s[n_is*(1+u_is)], eta=.005; u is four-sample categorical command entropy divided by log(4)",
+  "claim_exclusions": [
+    "Uncertainty-driven exploration, semantic entropy, parsed-action entropy and novelty rewards are established.",
+    "Reward-mass-conserving allocation is established in other RL settings.",
+    "Four samples from one policy are behavioral disagreement, not calibrated correctness or epistemic uncertainty.",
+    "Equal raw bonus mass applies to the same trajectory, not different learned paths, token-weighted losses or gradient norms.",
+    "One stationary benchmark and one SFT initialization do not establish non-stationary efficacy or generality.",
+    "Absence of an exact search match is not proof of novelty. A successful ablation is not a guarantee of publication."
+  ],
+  "search_queries": [
+    "action entropy first-visit exploration",
+    "action disagreement novelty reward",
+    "intrinsic reward budget uncertainty LLM",
+    "entropy novelty within trajectory reward allocation",
+    "state novelty action disagreement reinforcement learning",
+    "novelty bonus entropy normalize episode LLM",
+    "uncertainty curiosity bonus redistribute LLM",
+    "parsed action entropy novelty reward",
+    "novelty entropy mass trajectory reward",
+    "novelty confidence allocation ALFWorld"
+  ],
+  "sources": [
+    {"name": "EAST", "url": "https://arxiv.org/html/2406.00244v1", "checked_sections": "4.2, 5, 6", "overlap": "Same-context sampled parsed-action distribution; token entropy is not action entropy.", "difference": "Activation steering; no our episodic novelty allocation."},
+    {"name": "Semantic Uncertainty", "url": "https://arxiv.org/abs/2302.09664", "overlap": "Group equivalent outputs before measuring entropy.", "difference": "Language uncertainty estimation, not novelty-allocation RL."},
+    {"name": "EMPG", "url": "https://arxiv.org/abs/2509.09265", "overlap": "Existing entropy-modulated learning backbone.", "difference": "No our parsed-command novelty allocation."},
+    {"name": "CovGPO", "url": "https://arxiv.org/html/2607.22724v2", "checked_sections": "4.2-4.3, 8.2-8.4", "overlap": "First-visit coverage in ALFWorld and WebShop; conditional advantage replacement; shuffled controls.", "difference": "Failure-gated inherited trajectory coverage rates, not uncertainty-weighted episode allocation."},
+    {"name": "MCC-PGPSE", "url": "https://arxiv.org/html/2608.27507v1", "checked_sections": "Abstract, 3.4-3.5, 4.4", "overlap": "Redistributes nonnegative intrinsic rewards while conserving total mass; static and reverse controls.", "difference": "Marginal coverage among independently parameterized policies; no sampled-command uncertainty allocation in an LLM episode."},
+    {"name": "MERCI", "url": "https://arxiv.org/html/2510.16614v2", "checked_sections": "3.2-3.3", "overlap": "Count/uncertainty exploration bonuses with budget-aware filtering in LLM RL.", "difference": "Coin-flipping-network pseudo-counts, token filtering and trajectory bonus; no our same-prompt command weighting."},
+    {"name": "SELAUR", "url": "https://arxiv.org/html/2602.21158v1", "overlap": "Uncertainty-aware reward reshaping for ALFWorld/WebShop.", "difference": "Token entropy/least-confidence/margin signals and failure reshaping, not command-disagreement first-visit allocation."},
+    {"name": "InfoReasoner", "url": "https://arxiv.org/html/2602.00845v3", "checked_sections": "3.1-3.3", "overlap": "Semantic clustering for information-seeking RL rewards.", "difference": "Implemented reward increases the log probability of a gold semantic answer class after retrieval; ours is not information gain."},
+    {"name": "ROSE", "url": "https://arxiv.org/html/2601.05053v2", "overlap": "Semantic-entropy-directed exploration.", "difference": "Reasoning-tree branching and segment credit; not a fixed executed policy with diagnostic-only command samples."},
+    {"name": "STAPO", "url": "https://arxiv.org/html/2607.04963v1", "checked_sections": "3.2", "overlap": "Same-state entropy comparisons for LLM-agent optimization.", "difference": "State-group-standardized mean token entropy locates outliers; no our command histogram or novelty budget."},
+    {"name": "CDE", "url": "https://arxiv.org/html/2509.09675v1", "overlap": "Perplexity and value-head disagreement exploration bonuses.", "difference": "Reasoning RL; no our episodic first-visit gate or command entropy."},
+    {"name": "ExTra", "url": "https://arxiv.org/html/2606.24994v1", "overlap": "Combines novelty bonuses and entropy-guided LLM exploration.", "difference": "Diverse correct reasoning solutions and prefix regeneration, rather than command-conditioned bonus allocation."},
+    {"name": "Venture", "url": "https://arxiv.org/html/2611.41235v1", "checked_sections": "IV.B-IV.D", "overlap": "Novelty, competence and sampled-action entropy control exploration, plus novelty reward.", "difference": "Signals modulate VLA sampling noise; entropy does not implement our conserved episode novelty allocation."},
+    {"name": "Productive State-Space Exploration", "url": "https://arxiv.org/html/2610.25957v1", "checked_sections": "3.3-3.5", "overlap": "Observation repetition and exploration in ALFWorld/WebShop.", "difference": "Negative repeat-observation penalty rather than action-uncertainty-weighted positive novelty."},
+    {"name": "Never Give Up", "url": "https://arxiv.org/html/2002.06038v1", "checked_sections": "2, Eq. 1", "overlap": "Episodic novelty multiplied by a bounded novelty factor.", "difference": "Lifelong RND novelty factor, not sampled-action entropy or conserved within-episode mass."},
+    {"name": "Exploration via Disagreement", "url": "https://proceedings.mlr.press/v97/pathak19a.html", "overlap": "Disagreement-driven exploration.", "difference": "An ensemble of dynamics predictions, not repeated action samples from one policy."}
+  ]
+}

@@ -84,6 +84,36 @@ def test_token_budget_bounds_padding_without_dropping_or_reordering_rows():
         list(token_microbatches([0], [21], 4, 20))
 
 
+def test_intrinsic_provider_preserves_the_exact_existing_optimizer_path():
+    from benchmarks.nonstationary.forked.state import object_digest
+    policy = tiny_policy()
+    cfg = Config(policy=policy.cfg)
+    cfg.train.kl_coef = 0.
+    cfg.train.entropy_coef = .001
+    cfg.train.mini_batches = 2
+    cfg.train.shuffle = False
+    cfg.advantage.curiosity.weight = .005
+    cfg.advantage.curiosity.bonus = 'first_visit'
+    trajectories = []
+    for won in (False, True):
+        trajectory = Trajectory('task', 0, won=won, reward=10.*won, init_keys={'obs': 'start'})
+        trajectory.steps = [Step([1, 2], [3, 4], '', 'look', True, state_keys={'obs': 'new'}),
+                            Step([1, 2], [5], '', 'look', True, state_keys={'obs': 'new'})]
+        trajectories.append(trajectory)
+    initial = {k: v.detach().clone() for k, v in policy.model.state_dict().items()}
+    optimizer = torch.optim.AdamW(policy.parameters(), lr=1e-4)
+    reference = update(policy, optimizer, trajectories, cfg, np.random.default_rng(3))
+    expected_weights = object_digest(policy.model.state_dict())
+    expected_optimizer = object_digest(optimizer.state_dict())
+    policy.model.load_state_dict(initial)
+    optimizer = torch.optim.AdamW(policy.parameters(), lr=1e-4)
+    actual = update(policy, optimizer, trajectories, cfg, np.random.default_rng(3),
+                    intrinsic_provider=lambda _: np.array([.005, 0., .005, 0.]))
+    assert object_digest(policy.model.state_dict()) == expected_weights
+    assert object_digest(optimizer.state_dict()) == expected_optimizer
+    assert reference['pg_loss'] == actual['pg_loss']
+
+
 def test_native_reward_signal_updates_policy_without_binary_success():
     policy = tiny_policy()
     cfg = Config(policy=policy.cfg)

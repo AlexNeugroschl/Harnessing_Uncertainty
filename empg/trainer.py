@@ -94,7 +94,8 @@ def _close_policy_on_error(policy):
 
 
 def update(policy: LLMPolicy, opt, trajs: list[Trajectory], cfg: Config,
-           rng: np.random.Generator, iteration: int = 1, curiosity_multiplier: float = 1.0) -> dict:
+           rng: np.random.Generator, iteration: int = 1, curiosity_multiplier: float = 1.0,
+           *, intrinsic_provider=None) -> dict:
     """One policy-gradient update on a batch of trajectories. Returns stats."""
     tc = cfg.train
     if policy.cfg.temperature != 1.0 or policy.cfg.top_p != 1.0:
@@ -137,10 +138,15 @@ def update(policy: LLMPolicy, opt, trajs: list[Trajectory], cfg: Config,
     if cur.weight != 0:
         options = ({'rng': np.random.default_rng(np.random.SeedSequence([cfg.seed, iteration, 4711]))}
                    if cur.modulate == 'uncertain_shuffled' else {})
-        intrinsic = intrinsic_rewards(
-            [tr.key_seq(cur.key) for tr in trajs], groups, won, cur, iteration,
-            tc.iterations, h_norm=normalize_entropy(step_h, cfg.advantage.entropy_eps),
-            multiplier=curiosity_multiplier, **options)
+        if intrinsic_provider is None:
+            intrinsic = intrinsic_rewards(
+                [tr.key_seq(cur.key) for tr in trajs], groups, won, cur, iteration,
+                tc.iterations, h_norm=normalize_entropy(step_h, cfg.advantage.entropy_eps),
+                multiplier=curiosity_multiplier, **options)
+        else:
+            intrinsic = np.asarray(intrinsic_provider(trajs), dtype=np.float64)
+            if intrinsic.shape != (len(steps),) or not np.isfinite(intrinsic).all():
+                raise ValueError('Intrinsic provider must return one finite bonus per response step')
     adv = compute_advantages([tr.reward for tr in trajs], groups, step_traj, step_h,
                              cfg.advantage, intrinsic=intrinsic, step_rewards=step_rewards)
 
