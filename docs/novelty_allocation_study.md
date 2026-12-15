@@ -9,6 +9,36 @@ algorithmic novelty or guarantee a publishable result.
 
 ## Run and resume
 
+For continuous execution of the fixed full study, use:
+
+```powershell
+python run_continuous_study.py --study long
+```
+
+This controller runs until completion or a stop request, without a session or
+cumulative time cap. Rerun the same command to resume after a stop or crash.
+Ctrl+C requests a graceful stop; a background process can be stopped with:
+
+```powershell
+python run_continuous_study.py --study long --stop
+python run_continuous_study.py --study long --status
+```
+
+Stops occur after the current round, calibration task or evaluation batch has
+committed. Forced termination can require repeating the unfinished unit. The
+same model, optimizer and RNG checkpoints are reused. Runtime control lives
+outside the frozen scientific package; controller hashes and cumulative
+accounting are recorded separately. This changes time limits and interruption
+handling, not the method, workload, panels, seed cohort or inference.
+
+The controller checks disk space before each new saved work unit and stops
+cleanly below 4 GiB free. Startup still requires the existing 30 GiB reserve.
+Report requests are serialized with progress reports so they can safely share
+an output directory. A cancelled queued worker exits before loading the model.
+
+The session and allowance settings below describe the original **bounded**
+runner. Continuous execution ignores those legacy limits.
+
 The original `run_action_study.py` pilot was still running when this revision
 was made. Its files and scientific code are preserved. Finish that run before
 starting GPU preparation for this separate design:

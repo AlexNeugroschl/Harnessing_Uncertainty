@@ -12,7 +12,7 @@ uniform novelty rewards, token-level entropy and shuffled allocations.
 
 **Research status, December 13, 2026:** both exploratory pilots have completed.
 They have not established a benefit from action-disagreement weighting. The
-larger confirmation study is implemented but has not completed. The method is
+larger confirmation study has started but has not completed. The method is
 an incremental combination of established ideas; its substantive novelty and
 publication value are unestablished.
 
@@ -190,7 +190,7 @@ uninstrumented GRPO or EMPG trained for equal wall time**.
 | Total training episodes | 768 | 10,240 |
 | Development games | 24 | 24 separate games |
 | Confirmation games | None | 96 |
-| Default session limit | 12 active hours | 12 active hours |
+| Continuous controller time limit | None | None |
 
 The pilot's primary comparison is **action minus uniform in development
 success AUC**, the normalized area under the five-checkpoint learning curve.
@@ -309,25 +309,48 @@ python run_allocation_study.py
 `--plan-only` resolves the scientific workload without GPU training;
 `--prepare-only` performs native qualification without starting main learning.
 
-### Optional longer confirmation
+### Continuous execution and resumption
 
-The implemented confirmation can be launched after reviewing the pilot:
+The full study can run continuously until its fixed workload finishes or a
+stop is requested:
 
 ```powershell
-python run_allocation_study.py --study long
+python run_continuous_study.py --study long
 ```
 
-This command is **not a recommendation to commit the larger compute budget
-based on the current results**. The last saved long-run status records an
-earlier prerequisite failure, before the revised pilot completed; no completed
-long-study result exists.
+Run the same command after a stop or crash to resume saved work. This mode has
+**no 12-hour session limit and no cumulative time cap**. It stops when the
+predeclared methods, seeds, training rounds and evaluations have finished.
+The pilot results above remain inconclusive; starting confirmation does not
+establish effectiveness or novelty.
 
-Rerun the same command to resume subsequent sessions. `--session-hours 12`
-bounds one invocation; `--total-hours` changes the saved cumulative allowance,
-not the number of rounds. A 12-hour session does not promise a complete study.
-The larger design may require many nights. Earlier transferred timing previews
-were approximately 153 hours for confirmation; native preparation recalibrates
-costs, and this estimate is not a statistical runtime interval.
+Press Ctrl+C in its terminal to request a graceful stop. For a background run,
+request the same stop from another terminal:
+
+```powershell
+python run_continuous_study.py --study long --stop
+python run_continuous_study.py --study long --status
+```
+
+A graceful stop waits for the current training round, calibration task or
+evaluation batch to finish and commit. It can take several minutes. A forced
+termination can lose the unfinished unit; a restart reuses committed units.
+Unexpected errors stop with a diagnostic rather than retrying indefinitely.
+
+Disk space is checked between work units; below 4 GiB free the controller stops
+at the saved boundary. Startup requires 30 GiB free. Report writers share a
+separate lock, so requesting a report cannot collide with a progress report.
+
+The controller preserves cumulative elapsed-time accounting with a null time
+limit, records its own source hashes and protects against duplicate workers
+after coordinator crashes. It lives outside the frozen scientific code and
+reuses the existing workers, checkpoints, task schedules and analysis.
+
+The original `run_allocation_study.py` remains available for bounded execution.
+Its `--session-hours` and `--total-hours` settings apply only to that runner.
+Legacy allowances do not constrain the continuous controller. Earlier
+transferred previews estimated about 153 hours for confirmation; native
+preparation recalibrates costs, and this is not a statistical runtime interval.
 
 Checkpoints retain model weights, Adam state and RNG state. Rounds and evaluation
 batches are committed atomically. Abrupt termination can lose the current
@@ -364,6 +387,8 @@ Keep original results and report all planned contrasts, including negative ones.
 
 ```text
 run_allocation_study.py       current version-2 runner
+run_continuous_study.py       continuous coordinator; graceful stop and resume
+benchmarks/continuous_study.py runtime control outside the frozen method code
 benchmarks/allocation_study/  allocation, diagnostics, protocol, calibration,
                              training, recovery and reporting
 run_action_study.py           preserved version-1 study
